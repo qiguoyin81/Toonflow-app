@@ -1673,7 +1673,7 @@ async function generateScenes(signal?: AbortSignal, textChoice?: SeriesLanguageM
       }).then(() => true, () => false);
       if (!ok) return;
     }
-    const input = scenePrompt(episode);
+    const input = scenePrompt(episode, (current.assets ?? []).filter(asset => asset.kind === "character"));
     progress.value = sceneGenerationProgress;
     let streamStarted = false;
     let usage = "";
