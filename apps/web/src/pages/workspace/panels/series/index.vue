@@ -1866,6 +1866,9 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     const assets = normalizeAssets(items);
     if (!assets.length) throw new Error("未提取到资产，请检查分场内容后重试");
     const updated = mergeAssets(styledProject, episode.id, { assets });
+    const known = new Set((current.assets ?? []).map(asset => asset.id));
+    const unmatched = (updated.assets ?? []).filter(asset => !known.has(asset.id) && !asset.prompt.trim()).map(asset => asset.name);
+    if (unmatched.length) throw new Error(`模型把「${unmatched.join("、")}」标为复用，但已有资产中找不到，且未给出设定，未保存，请重试`);
     const added = (updated.assets?.length ?? 0) - (current.assets?.length ?? 0);
     counts = { added, reused: assets.length - added };
     return confirm ? confirmEpisodeOutline(updated, episode) : updated;
