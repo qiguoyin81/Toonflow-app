@@ -3211,7 +3211,25 @@ async function syncEpisodeShots(directory: string, episodeId: string, canvas: Ca
     await persistRecoverable({ ...current, episodes: current.episodes.map(item => item.id === episodeId ? { ...item, shots } : item) }, directory);
     refreshShots(episodeId);
   }
+  await syncShotLabels(directory, episodeId, canvas);
   await syncEpisodeMedia(directory, episodeId);
+}
+// 分镜节点创建时按板号命名，插入或删除板后改回当前板号；只改仍为自动格式的标签，用户自定义的标签不动。
+async function syncShotLabels(directory: string, episodeId: string, canvas: CanvasContext) {
+  const episode = project.value?.episodes.find(item => item.id === episodeId);
+  const labels = new Map((episode?.shots ?? []).flatMap((shot, index) => shot.canvas?.canvasId === canvas.id ? [[shot.canvas.nodeId, `第${episode!.number}集 · 板${index + 1}`] as const] : []));
+  if (!labels.size) return;
+  try {
+    const result = await canvas.call({ name: "getCanvasNodes", args: { canvasId: canvas.id, nodeIds: [...labels.keys()], path: ["label"] } });
+    const nodes = z.object({ nodes: z.array(z.object({ id: z.string(), value: z.unknown() }).passthrough()) }).passthrough().parse(result).nodes;
+    const renames = nodes.flatMap(node => {
+      const label = labels.get(node.id);
+      return label && typeof node.value === "string" && node.value !== label && /^第\d+集 · 板\d+$/.test(node.value) ? [{ nodeId: node.id, label }] : [];
+    });
+    if (!renames.length) return;
+    await canvas.call({ name: "renameNodes", args: { renames } });
+    await (await getSeriesCanvasAt(directory, canvas.id)).flush();
+  } catch { /* 标签只影响显示；节点缺失等问题由其他同步步骤报告。 */ }
 }
 
 
