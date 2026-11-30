@@ -217,7 +217,8 @@ export function mergeAssets(project: SeriesProject, episodeId: string, output: u
       // 已有描述可能经人工核对，只补充新衍生项的描述。
       const derivativeNotes = { ...item.derivativeNotes, ...asset.derivativeNotes };
       const prompt = asset.prompt.trim() ? asset.prompt : item.prompt.trim() || asset.prompt;
-      assets[assets.indexOf(asset)] = { ...asset, prompt, ...(aliases.length ? { aliases } : {}), ...(derivatives.length ? { derivatives } : {}), ...(Object.keys(derivativeNotes).length ? { derivativeNotes } : {}), episodeIds: [...new Set([...(asset.episodeIds ?? []), episodeId])] };
+      const description = asset.description.trim() ? asset.description : item.description.trim() || asset.description;
+      assets[assets.indexOf(asset)] = { ...asset, prompt, description, ...(aliases.length ? { aliases } : {}), ...(derivatives.length ? { derivatives } : {}), ...(Object.keys(derivativeNotes).length ? { derivativeNotes } : {}), episodeIds: [...new Set([...(asset.episodeIds ?? []), episodeId])] };
     } else {
       const aliases = [...new Set(item.aliases ?? [])].filter(name => key(name) !== key(item.name));
       const derivatives = [...new Set(item.derivatives ?? [])];

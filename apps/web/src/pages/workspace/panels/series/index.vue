@@ -364,7 +364,7 @@
             <details class="assetVersions">
               <summary>更多资产设定</summary>
               <div class="assetDetail assetAdditionalDetails">
-                <label>资产描述 <el-input v-model="asset.description" type="textarea" :rows="2" aria-label="资产描述" :disabled="busy && !assetSaving" @change="queueAssetSave(asset.id)" /></label>
+                <label>资产描述（设定依据） <el-input v-model="asset.description" type="textarea" :rows="4" aria-label="资产描述" :disabled="busy && !assetSaving" @change="queueAssetSave(asset.id)" /></label>
                 <span v-if="asset.aliases?.length" class="assetEpisode">别名：{{ asset.aliases.join('、') }}</span>
                 <div v-if="asset.kind === 'character'" class="assetActions">
                   <span class="assetEpisode">人物音色</span>
@@ -1835,6 +1835,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
   if (JSON.stringify(assetDrafts.value) !== JSON.stringify(project.value?.assets ?? [])) { error.value = "请先保存已修改的资产"; return; }
   sceneProgressTitle.value = "提取资产"; sceneProgressText.value = ""; sceneProgressUsage.value = ""; sceneProgressState.value = "running"; sceneProgressVisible.value = true;
   let counts: { added: number; reused: number } | undefined;
+  let mergeReport: string[] = [];
   extractingAssets.value = true;
   await runChange("AI 正在提取角色、场景和道具…", async (current, directory) => {
     const identity = selectedModel(textChoice);
@@ -1868,7 +1869,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     const result = await ai.generate({ ...identity, ...assetPrompt(spec || knownStyle, episode.scenes ?? [], current.assets ?? []), onEvent, signal }, snapshot);
     signal?.throwIfAborted();
     if (result.truncated) throw new Error("模型输出达到上限，资产清单不完整，未保存。请改用输出上限更高的模型后重试");
-    const items = z.array(z.object({ group: z.enum(["character", "scene", "prop"]), name: z.string(), prompt: z.string(), aliases: z.array(z.string()).optional(), derivatives: z.array(z.unknown()).optional(), sourceScenes: z.array(z.number()).optional() }).passthrough()).max(500).parse(readModelJsonList(result.text));
+    const items = z.array(z.object({ group: z.enum(["character", "scene", "prop"]), name: z.string(), prompt: z.string(), aliases: z.array(z.string()).optional(), derivatives: z.array(z.unknown()).optional() }).passthrough()).max(500).parse(readModelJsonList(result.text));
     const assets = normalizeAssets(items);
     if (!assets.length) throw new Error("未提取到资产，请检查分场内容后重试");
     const updated = mergeAssets(styledProject, episode.id, { assets });
@@ -1877,6 +1878,16 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     if (unmatched.length) throw new Error(`模型把「${unmatched.join("、")}」标为复用，但已有资产中找不到，且未给出设定，未保存，请重试`);
     const added = (updated.assets?.length ?? 0) - (current.assets?.length ?? 0);
     counts = { added, reused: assets.length - added };
+    const key = (name: string) => name.trim().toLocaleLowerCase();
+    const kinds = { character: "角色", scene: "场景", prop: "道具" };
+    mergeReport = assets.map(item => {
+      const target = updated.assets?.find(asset => asset.kind === item.kind && [asset.name, ...(asset.aliases ?? [])].some(name => key(name) === key(item.name)));
+      const merged = !!target && known.has(target.id);
+      const how = !target ? "未找到合并结果" : !merged ? "新增" : key(target.name) === key(item.name) ? "按名称复用" : `按别名并入「${target.name}」`;
+      const status = items.find(raw => raw.group === item.kind && raw.name.trim() === item.name)?.status;
+      const mismatch = (status === "new" || status === "reused") && (status === "reused") !== merged ? `（模型标为${status === "reused" ? "复用" : "新增"}）` : "";
+      return `${kinds[item.kind]}·${item.name}：${how}${mismatch}`;
+    });
     return confirm ? confirmEpisodeOutline(updated, episode) : updated;
   });
   extractingAssets.value = false;
@@ -1885,6 +1896,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
   if (!error.value) {
     visualStyleDraft.value = project.value?.visualStyle ?? "";
     assetDrafts.value = (project.value?.assets ?? []).map(asset => ({ ...asset, images: asset.images.map(image => ({ ...image })) }));
+    if (mergeReport.length) sceneProgressText.value += `\n\n【合并结果】\n${mergeReport.join("\n")}`;
     if (counts) ElMessage.success(`资产提取完成：新增 ${counts.added} 项、复用 ${counts.reused} 项，进入资产设定`);
   }
 }
