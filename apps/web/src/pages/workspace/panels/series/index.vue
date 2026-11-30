@@ -416,6 +416,8 @@
     <el-dialog v-model="styleDialogVisible" title="选择视频风格" width="min(600px, 90vw)" :closeOnClickModal="false">
       <p>视频风格将解析成项目视觉规范，统一约束所有资产的媒介、材质、色彩与光影。</p>
       <div v-for="group in styleGroups" :key="group.label"><p>{{ group.label }}</p><div class="videoEditorActions"><el-button v-for="item in group.items" :key="item" :type="styleChoice === item ? 'primary' : 'default'" @click="styleChoice = item">{{ item }}</el-button></div></div>
+      <div class="videoEditorActions"><el-button size="small" :loading="recommendingStyle" :disabled="!styleModel" @click="recommendStyle">根据剧本推荐</el-button><span v-if="!styleModel">请先选择语言模型</span></div>
+      <div v-for="item in styleRecommendations" :key="item.style" class="videoEditorActions"><el-button size="small" :type="styleChoice === item.style ? 'primary' : 'default'" @click="styleChoice = item.style">{{ item.style }}</el-button><span>{{ item.reason }}</span></div>
       <p>自定义</p><el-input v-model="styleChoice" aria-label="自定义视频风格" :maxlength="4000" placeholder="自由输入视频风格，例：真人欧洲都市电影写实" />
       <template #footer><el-button @click="styleDialogVisible = false">取消</el-button><el-button type="primary" :disabled="!styleChoice.trim()" @click="confirmStyleChoice">确定：{{ styleChoice }}</el-button></template>
     </el-dialog>
@@ -441,7 +443,7 @@
 </template>
 
 <script setup lang="ts">
-import { stylePrompt, assetPrompt, normalizeAssets } from "./stylePrompts";
+import { stylePrompt, assetPrompt, normalizeAssets, parseStyleRecommendations, styleRecommendPrompt } from "./stylePrompts";
 import { boardPromptForCanvasSync, referenceImage, shotReferencePrompt, shotReferences, shotVoiceAssets, validateBoardReferences } from "./shotReferences";
 import { boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
 import { readStoryboardJson, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt, validateStoryboardReview } from "./storyboardValidation";
@@ -506,7 +508,35 @@ async function confirmStyleChoice() {
   if (confirm) await saveScenes(true, style);
   else if (autoDialog.value) autoVisualStyle.value = style;
 }
-watch(styleDialogVisible, visible => { if (!visible) confirmAfterStyle.value = false; });
+watch(styleDialogVisible, visible => {
+  if (visible) return;
+  confirmAfterStyle.value = false;
+  styleRecommendController?.abort();
+  styleRecommendations.value = [];
+});
+const styleRecommendations = ref<{ style: string; reason: string }[]>([]), recommendingStyle = ref(false);
+const styleModel = computed(() => confirmAfterStyle.value ? model.value : autoTextModel.value);
+let styleRecommendController: AbortController | undefined;
+onScopeDispose(() => styleRecommendController?.abort());
+async function recommendStyle() {
+  const choice = styleModel.value, current = project.value;
+  const script = current?.sources.find(source => source.id === current.scriptSourceId)?.text || selectedEpisode.value?.script || "";
+  if (!choice || recommendingStyle.value) return;
+  if (!script.trim()) { ElMessage.warning("请先导入剧本"); return; }
+  const controller = styleRecommendController = new AbortController();
+  recommendingStyle.value = true;
+  try {
+    const result = await ai.generate({ ...selectedModel(choice), ...styleRecommendPrompt(script, styleGroups.flatMap(group => group.items)), signal: controller.signal });
+    if (result.truncated) throw new Error("模型输出达到上限，请重试");
+    const items = parseStyleRecommendations(readModelJsonList(result.text, false));
+    if (!items.length) throw new Error("未得到推荐结果，请重试");
+    styleRecommendations.value = items;
+  } catch (cause) {
+    if (!controller.signal.aborted) ElMessage.error(cause instanceof Error ? cause.message : "推荐失败");
+  } finally {
+    if (styleRecommendController === controller) { styleRecommendController = undefined; recommendingStyle.value = false; }
+  }
+}
 const extractingAssets = ref(false);
 const optimizingScript = ref(false);
 const sceneGenerationProgress = "AI 正在生成分场大纲…";
