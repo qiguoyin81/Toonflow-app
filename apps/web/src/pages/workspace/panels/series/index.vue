@@ -195,6 +195,28 @@
               </div>
               <div v-if="preview" class="videoShotPreview"><videoPreview :directory="workspace.project!.directory" :path="preview.path" :mime-type="preview.mimeType" :name="`第${selectedEpisode.number}集-镜头${index + 1}.mp4`" preload="none" :show-download="false" /></div>
             </div>
+            <template v-for="view in [boardViews.get(shot.id)]" :key="shot.id">
+              <div v-if="view" class="boardVisual">
+                <div v-if="view.cast.length" class="boardCast">
+                  <div v-for="item in view.cast" :key="item.key" class="boardCastItem" :class="{ blocked: item.blocked }">
+                    <assetImage v-if="item.image" class="boardCastImage" :class="item.kind" :directory="workspace.project!.directory" :path="item.image.path" :mimeType="item.image.mimeType" :label="item.name" />
+                    <span v-else class="boardCastPlaceholder" :class="item.kind" />
+                    <div><strong>{{ item.name }}</strong><small v-if="item.note">{{ item.note }}</small></div>
+                  </div>
+                </div>
+                <div v-if="view.shots.length" class="boardTimeline">
+                  <div v-for="item in view.shots" :key="item.label" class="boardShot" :class="{ longShot: item.seconds > 5 }" :style="{ flex: item.seconds }">
+                    <div class="boardShotHeader"><strong>{{ item.label }}</strong><span>{{ item.seconds }}s</span></div>
+                    <div v-if="item.size || item.moves.length" class="boardShotTags"><span v-if="item.size" class="shotSize">{{ item.size }}</span><span v-for="move in item.moves" :key="move" class="shotMove">{{ move }}</span></div>
+                    <p>{{ item.summary }}</p>
+                    <p v-for="line in item.lines" :key="line" class="boardShotLine">{{ line }}</p>
+                  </div>
+                </div>
+                <div v-if="view.shots.length" class="boardScale"><span v-for="item in view.shots" :key="item.label" :style="{ flex: item.seconds }">{{ item.start }}s</span><span>{{ shot.duration }}s</span></div>
+                <p v-if="view.unplaced.length" class="boardUnplaced">{{ view.unplaced.join("　") }}</p>
+                <p v-if="view.hints.length" class="boardHints">提示：{{ view.hints.join("；") }}</p>
+              </div>
+            </template>
             <div v-if="!legacySourceProduction" :id="`seriesVideoEditor-${shot.id}`" v-show="expandedShotId === shot.id" class="videoShotEditor">
               <div class="videoShotEditorHeader"><strong>编辑分镜</strong><el-button text size="small" @click="expandedShotId = ''">收起</el-button></div>
               <div v-if="shot.reviewIssues?.length" class="videoEditorActions"><span>保存前核对发现的问题：{{ shot.reviewIssues.join('；') }}</span><el-button size="small" :disabled="busy" @click="shot.reviewIssues = undefined">标记已复核</el-button></div>
@@ -450,7 +472,7 @@
 import { stylePrompt, assetPrompt, normalizeAssets, parseStyleRecommendations, styleRecommendPrompt } from "./stylePrompts";
 import { boardPromptForCanvasSync, promptBasis, promptOutdated, referenceImage, shotReferencePrompt, shotReferences, shotVoiceAssets, validateBoardReferences } from "./shotReferences";
 import { boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
-import { readStoryboardJson, readStoryboardReview, reviewFailureMessage, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt } from "./storyboardValidation";
+import { boardShotOutline, readStoryboardJson, readStoryboardReview, reviewFailureMessage, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt } from "./storyboardValidation";
 import { parseSceneOutput, readModelJsonList, scenePrompt } from "./scenePrompt";
 import { optimizeScriptText } from "./scriptOptimization";
 import { analyzeSourceVideo, formatSourceDialogue, reaVideoSceneBatchSchema, reconcileSourceDialogue, reverseScenePrompt, transcribeSourceDialogue } from "./reaVideo";
@@ -923,6 +945,27 @@ function videoCardStatus(shot: SeriesShot): VideoCardStatus {
   if (shot.videos?.length) return { kind: "candidate", label: "待选片" };
   return { kind: "idle", label: "待生成" };
 }
+// 分镜卡片的可视化摘要：出场资产缩略图、按秒数排开的镜头时间条和节奏提示，只用于查看。
+const boardViews = computed(() => new Map(legacySourceProduction.value ? [] : videoPageShots.value.map(shot => {
+  const order = { character: 0, scene: 1, prop: 2 };
+  const cast = (shot.assetRefs ?? []).flatMap(ref => {
+    const asset = project.value?.assets?.find(item => item.id === ref.assetId);
+    if (!asset) return [];
+    const selected = ref.derivative ? asset.derivativeImages?.find(item => item.name === ref.derivative)?.selectedImageId : asset.selectedImageId;
+    const image = ref.needsReview || !selected ? undefined : referenceImage(asset, { derivative: ref.derivative, imageId: selected });
+    const note = ref.needsReview ? "参考状态待确认" : ref.derivative ? (image ? ref.derivative : `${ref.derivative} · 未采用图片`) : image ? "" : "未采用图片";
+    return [{ key: `${asset.id}:${ref.derivative ?? ""}`, name: asset.name, kind: asset.kind, image, note, blocked: !!ref.needsReview || (!!ref.derivative && !image) }];
+  }).sort((a, b) => order[a.kind] - order[b.kind]);
+  const outline = boardShotOutline(shot.description, shot.dialogue);
+  let start = 0;
+  const shots = outline.shots.map(item => { const result = { ...item, start }; start += item.seconds; return result; });
+  const hints = [
+    ...shots.filter(item => item.seconds > 5).map(item => `${item.label} ${item.seconds} 秒未切镜（长镜头有表达需要时可忽略）`),
+    ...cast.filter(item => item.blocked).map(item => `「${item.name}」${item.note}，提交时会被拦截`),
+    ...cast.filter(item => !item.blocked && !item.image).map(item => `「${item.name}」未采用图片，将只按文字设定生成`),
+  ];
+  return [shot.id, { cast, shots, unplaced: outline.shots.length ? outline.unplaced : [], hints }] as const;
+})));
 const videoCards = computed(() => videoPageShots.value.map(shot => {
   const source = sourceVideoBoardMap.value.get(shot.id);
   const status: VideoCardStatus = source
@@ -4644,6 +4687,36 @@ async function addScript() {
 .videoShotSummary strong { font-size: 15px; }
 .videoShotSummary p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 8px 0 0; color: var(--el-text-color-secondary); font-size: 13px; }
 .videoShotActions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.boardVisual { display: grid; gap: 8px; padding: 0 14px 12px; }
+.boardCast { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.boardCastItem { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.boardCastItem strong { display: block; font-weight: normal; }
+.boardCastItem small { display: block; color: var(--el-text-color-secondary); }
+.boardCastItem.blocked, .boardCastItem.blocked small { color: var(--el-color-danger); }
+.boardCastImage { margin: 0; }
+.boardCastImage :deep(img), .boardCastPlaceholder { width: 34px; height: 34px; object-fit: cover; border-radius: 50%; border: 1px solid var(--el-border-color); }
+.boardCastImage.scene :deep(img), .boardCastPlaceholder.scene { width: 48px; border-radius: 6px; }
+.boardCastImage.prop :deep(img), .boardCastPlaceholder.prop { border-radius: 6px; }
+.boardCastPlaceholder { display: inline-block; background: repeating-linear-gradient(45deg, var(--el-fill-color-light), var(--el-fill-color-light) 4px, var(--el-fill-color-darker) 4px, var(--el-fill-color-darker) 8px); }
+.boardCastItem.blocked .boardCastPlaceholder { border-color: var(--el-color-danger); }
+.boardTimeline { display: flex; gap: 4px; overflow-x: auto; }
+.boardShot { min-width: 120px; padding: 8px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; background: var(--el-fill-color-lighter); font-size: 12px; }
+.boardShot.longShot { border-color: var(--el-color-warning-light-5); background: var(--el-color-warning-light-9); }
+.boardShot p { margin: 4px 0 0; line-height: 1.5; }
+.boardShotHeader { display: flex; justify-content: space-between; }
+.boardShotHeader strong { color: var(--el-color-primary); }
+.boardShotHeader span { color: var(--el-text-color-secondary); }
+.boardShotTags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.boardShotTags span { padding: 0 5px; border-radius: 3px; font-size: 11px; }
+.boardShotTags .shotSize { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.boardShotTags .shotMove { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
+.boardShotLine { padding-top: 4px; border-top: 1px dashed var(--el-border-color); color: var(--el-text-color-secondary); }
+.boardScale { display: flex; gap: 4px; color: var(--el-text-color-placeholder); font-size: 10px; }
+.boardScale span { min-width: 120px; }
+.boardScale span:last-child { min-width: 0; flex: none; }
+.boardUnplaced, .boardHints { margin: 0; font-size: 12px; }
+.boardUnplaced { color: var(--el-text-color-secondary); }
+.boardHints { color: var(--el-color-warning); }
 .videoStatus { padding: 4px 8px; border-radius: 4px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); font-size: 12px; white-space: nowrap; }
 .videoStatus.success { color: var(--el-color-success); background: var(--el-color-success-light-9); }
 .videoStatus.warning { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }

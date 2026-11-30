@@ -26,6 +26,33 @@ export function boardShotDurations(prompt: string) {
   });
 }
 
+const shotSizes = ["大特写", "特写", "中近景", "近景", "中景", "大全景", "全景", "远景"];
+const cameraMoves: [RegExp, string][] = [[/推镜|推近|缓推|推向|推进/, "推"], [/拉镜|拉远|拉开|后拉/, "拉"], [/摇镜|横摇|竖摇/, "摇"], [/跟拍|跟随/, "跟"],
+  [/环绕/, "环绕"], [/甩镜/, "甩"], [/手持/, "手持"], [/固定机位|保持机位|机位固定|固定镜头/, "固定"], [/变焦点|焦点从|移焦/, "变焦点"], [/升格|慢动作/, "升格"]];
+
+// ACT: 景别与运镜按关键词识别，只用于卡片展示，写法不同（如「镜头逼近」）会漏标；需要准确标签时改为让分镜输出结构化字段。
+export function boardShotOutline(prompt: string, dialogue = "") {
+  const shots: { label: string; seconds: number; summary: string; body: string[] }[] = [];
+  let current: (typeof shots)[number] | undefined;
+  for (const line of prompt.split(/\r?\n/)) {
+    const header = line.match(/^\s*(?:#{1,6}\s*)?(镜头[一二三四五六七八九十\d]+|\[Shot\s+\d+\])\s*[：:]?\s*(.*?)\s*[（(]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*[）)]\s*$/i);
+    if (header) shots.push(current = { label: header[1]!, seconds: Number(header[3]), summary: header[2]!, body: [] });
+    else if (/^\s*#{1,6}\s/.test(line)) current = undefined;
+    else current?.body.push(line);
+  }
+  // 台词以本板 dialogue 为准，按台词内容归到出现它的镜头，找不到的留给调用方另行显示。
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  const speeches = dialogue.split(/\r?\n/).filter(line => line.trim()).map(line => ({ line: line.trim(), speech: compact(line.replace(/^[^：:\n]+[：:]/, "").replace(/^["“「『]([\s\S]*)["”」』]$/, "$1")) }));
+  const placed = new Set<string>();
+  const outline = shots.map(shot => {
+    const text = shot.body.join("\n");
+    const lines = speeches.filter(item => item.speech && !placed.has(item.line) && compact(text).includes(item.speech)).map(item => (placed.add(item.line), item.line));
+    return { label: shot.label, seconds: shot.seconds, summary: shot.summary, size: shotSizes.find(name => text.includes(name)),
+      moves: cameraMoves.filter(([pattern]) => pattern.test(text)).map(([, name]) => name).slice(0, 2), lines };
+  });
+  return { shots: outline, unplaced: speeches.filter(item => !placed.has(item.line)).map(item => item.line) };
+}
+
 export function validateBoardPrompt(prompt: string, duration: number, dialogue: string, baseline?: string) {
   validateBoardDuration(duration);
   const totals = [...prompt.matchAll(/总时长\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/gi)].map(match => Number(match[1]));
