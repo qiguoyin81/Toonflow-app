@@ -443,13 +443,20 @@ export function parseStoryboard(output: unknown, scenes: SeriesScene[], assets: 
     title: z.string().trim().min(1), prompt: z.string().trim().min(1),
     dialogue: z.string(), duration: z.number().finite().positive().max(15),
     characters: z.array(z.string()).default([]), props: z.array(z.string()).default([]),
+    derivatives: z.record(z.string(), z.string()).catch({}).default({}),
   });
   const boards = z.array(board).min(1).max(500).safeParse(output);
   if (!boards.success) throw new Error("分镜板解析失败，请重新生成");
   return boards.data.map(item => {
     const scene = scenes[item.sceneIndex - 1]!.title;
-    const names = [scene, ...item.characters, ...item.props, ...Array.from(item.prompt.matchAll(/@([^\s@，。！？、；：,.!?;:()（）【】]+)/g), match => match[1]!)];
-    const assetRefs = assets.filter(asset => asset.name && names.some(name => name.includes(asset.name))).map(asset => ({ assetId: asset.id, ...(asset.selectedImageId ? { imageId: asset.selectedImageId } : {}) }));
+    const names = [scene, ...item.characters, ...item.props, ...Object.keys(item.derivatives), ...Array.from(item.prompt.matchAll(/@([^\s@，。！？、；：,.!?;:()（）【】]+)/g), match => match[1]!)];
+    const assetRefs = assets.filter(asset => asset.name && names.some(name => name.includes(asset.name))).map(asset => {
+      // 模型可能照抄设定中的「状态名（描述）」，只取括号前的名称；不在已有衍生中的状态按原资产处理。
+      const state = Object.entries(item.derivatives).find(([key]) => [asset.name, ...(asset.aliases ?? [])].some(name => name.trim() === key))?.[1].replace(/[（(].*$/, "").trim();
+      const derivative = state && asset.derivatives?.includes(state) ? state : undefined;
+      const imageId = derivative ? asset.derivativeImages?.find(image => image.name === derivative)?.selectedImageId : asset.selectedImageId;
+      return { assetId: asset.id, ...(derivative ? { derivative } : {}), ...(imageId ? { imageId } : {}) };
+    });
     return { id: crypto.randomUUID(), boardTitle: item.title, scene, description: item.prompt, dialogue: item.dialogue, duration: item.duration, assetRefs };
   });
 }

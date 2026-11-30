@@ -66,9 +66,10 @@ N/A
 表演指令写在 prompt 里，dialogue 仍逐字保留原文、不加任何标注。
 【dialogue】本板全部对白逐字保留剧本原文，格式「人物名：台词」，一句一行；不新增、不删改、不概括台词；无台词为空串；台词中不加 @。
 【characters/props】characters 列出本板出场人物名、props 列出本板画面中实际出场且有视觉功能的道具名，均与可用资产清单名称一致（不含 @），无则空数组。
+【衍生状态】本集相关资产设定的 derivatives 列出资产已有的衍生状态，括号内是可见差异。本板中某资产处于其中某个状态（如夜戏、受伤、换装）时，在 derivatives 中写「资产名：状态名」，资产名与可用资产清单一致，状态名照抄括号前的名称；处于基础形象时不写。只能从已有状态中选择；剧本需要但清单中没有的状态，在连续性与生成限制中注明待补充衍生，不自造状态名。prompt 中仍用 @资产名 引用，系统按所选状态提交对应参考图。
 【跨板衔接】沿用分场制作说明中的已知空间、情绪、节拍和声音要求；说明中的建议与待确认事项不是既成剧情。每板写清人物起始和结束位置、朝向、视线目标及道具归属，上一板结束状态接到下一板开始状态。相对场景方位与画面左右分开描述，对话反打保持轴线和视线关系，不镜像翻转布局；换轴必须有可见的重新定向依据。新场开场按【短剧节奏】第 5 条处理。缺少场景关系或参考图未能从文字判断时保留待确认，不擅自确定左右或家具位置，不谎称看过图片。
 sceneIndex 为该板所属分场序号（从 1 开始）；title 为板标题（不超过 12 字）。
-只输出 JSON 数组：[{"sceneIndex":1,"title":"板标题","prompt":"整段视频提示词","dialogue":"人物名：台词","duration":8,"characters":["人物名"],"props":["道具名"]}]，不要输出其他任何内容。`;
+只输出 JSON 数组：[{"sceneIndex":1,"title":"板标题","prompt":"整段视频提示词","dialogue":"人物名：台词","duration":8,"characters":["人物名"],"props":["道具名"],"derivatives":{"资产名":"状态名"}}]，不要输出其他任何内容。`;
 
 export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAsset[], episodeId?: string, basis?: {
   script: string; visualStyle?: string; visualStyleSpec?: string; durations: number[]; ratio: string; resolution: string;
@@ -142,6 +143,8 @@ export function normalizeOriginalBoards(rows: unknown[], sceneCount: number) {
     if (!Number.isInteger(index) || index < 1 || index > sceneCount) throw new Error("分镜所属分场无效，未保存");
     return { title, prompt, sceneIndex: index,
       dialogue: clean(item.dialogue), duration: Number(item.duration),
-      characters: names(item.characters), props: names(item.props) };
+      characters: names(item.characters), props: names(item.props),
+      derivatives: Object.fromEntries(Object.entries(item.derivatives && typeof item.derivatives === "object" && !Array.isArray(item.derivatives) ? item.derivatives : {})
+        .flatMap(([asset, state]) => typeof state === "string" && asset.trim() && state.trim() ? [[asset.trim(), state.trim()]] : [])) };
   });
 }
