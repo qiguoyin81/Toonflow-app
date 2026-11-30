@@ -2150,6 +2150,63 @@ async function generateAssetImage(id: string) {
   finally { generatingAssetIds.value.delete(id); busy.value = false; progress.value = ""; }
   if (!error.value && project.value?.assets?.find(item => item.id === id)?.imageTask?.state === "succeeded") { refreshShots(selectedId.value); await syncAssetCanvases(id); }
 }
+function derivativeImagePrompt(current: SeriesProject, asset: SeriesAsset, name: string) {
+  return [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
+}
+// 自动做剧用：为本集分镜实际引用、尚未采用图片的衍生状态逐个生成，不弹窗确认，完成即采用。
+// ACT: 逐个串行生成，单集用到的衍生状态通常不多；数量大时改为沿用资产批量的并发路由。
+async function generateDerivativeBatch(episodeId: string, fallback: boolean, signal: AbortSignal, retryKeys?: readonly string[]) {
+  const directory = workspace.project?.directory, current = project.value;
+  const choice = fallback ? autoFallbackImageModel.value : autoImageModel.value, settings = fallback ? autoFallbackImageSettings.value : autoImageSettings.value;
+  const failures: { key?: string; message: string }[] = [], attempted: { key: string; assetId: string; name: string; taskId: string }[] = [];
+  if (!directory || !current || !choice) return { retryableKeys: [] as string[], failures };
+  const targets = new Map<string, { asset: SeriesAsset; name: string }>();
+  for (const shot of current.episodes.find(item => item.id === episodeId)?.shots ?? []) {
+    for (const ref of shot.assetRefs ?? []) {
+      const asset = current.assets?.find(item => item.id === ref.assetId);
+      if (!asset || !ref.derivative || ref.needsReview || asset.derivativeImages?.find(item => item.name === ref.derivative)?.selectedImageId) continue;
+      targets.set(`${asset.id}\u0000${ref.derivative}`, { asset, name: ref.derivative });
+    }
+  }
+  const ratio = fallback && choice.imageRatios?.includes(autoImageSettings.value.ratio) ? autoImageSettings.value.ratio : settings.ratio;
+  busy.value = true;
+  try {
+    for (const [key, { asset, name }] of targets) {
+      signal.throwIfAborted();
+      const task = asset.derivativeImages?.find(item => item.name === name)?.imageTask;
+      if (task?.state === "pending") { failures.push({ message: `「${asset.name}（${name}）」衍生图有待核查任务，已跳过` }); continue; }
+      if (retryKeys && !retryKeys.includes(key)) continue;
+      const base = asset.images.find(image => image.id === asset.selectedImageId);
+      if (!base) { failures.push({ message: `「${asset.name}（${name}）」原资产图未采用，无法生成衍生图` }); continue; }
+      progress.value = `正在生成衍生图：${asset.name} · ${name}`;
+      const identity = getNodeModelIdentity(choice), prompt = derivativeImagePrompt(current, asset, name);
+      const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: settings.size, ratio, other: { ...settings.other } };
+      const created: AssetImageTask = { taskId: crypto.randomUUID(), state: "pending", ...identity, prompt, size: request.size, ratio: request.ratio, createdAt: new Date().toISOString() };
+      if (!project.value) throw new Error("工作区已关闭");
+      await persist(updateDerivativeImage(project.value, asset.id, name, item => ({ ...item, imageTask: created })), directory);
+      attempted.push({ key, assetId: asset.id, name, taskId: created.taskId });
+      let failed = false;
+      try {
+        const files = await ai.generateImage(request, signal, { taskId: created.taskId, onStatus: status => { if (status.state === "failed") failed = true; } });
+        if (!project.value) throw new Error("工作区已关闭，请检查任务");
+        await persist(updateDerivativeImage(project.value, asset.id, name, item => {
+          if (item.imageTask?.taskId !== created.taskId || !files.length || files.some(file => file.mediaType !== "image")) throw new Error("衍生图片任务结果无效");
+          const images = [...item.images];
+          for (const file of files) if (!images.some(image => image.path === file.path)) images.push({ id: crypto.randomUUID(), path: file.path, mimeType: file.mimeType, taskId: created.taskId });
+          return { ...item, images, selectedImageId: images.find(image => image.path === files[0]!.path)!.id, imageTask: { ...created, state: "succeeded" } };
+        }), directory);
+      } catch (cause) {
+        signal.throwIfAborted();
+        const rejected = failed || (cause as { mediaTaskRejected?: boolean })?.mediaTaskRejected;
+        if (rejected && project.value) await persist(updateDerivativeImage(project.value, asset.id, name, item => item.imageTask?.taskId === created.taskId ? { ...item, imageTask: { ...created, state: "failed", message: cause instanceof Error ? cause.message : "生成失败" } } : item), directory);
+        failures.push({ key, message: `「${asset.name}（${name}）」${cause instanceof Error ? cause.message : "衍生图生成失败"}${rejected ? "" : "；请检查任务状态，确认前不会重新提交"}` });
+      }
+    }
+  } finally { busy.value = false; progress.value = ""; assetDrafts.value = structuredClone(project.value?.assets ?? []); refreshShots(episodeId); }
+  const retryableKeys = attempted.filter(item => project.value?.assets?.find(asset => asset.id === item.assetId)?.derivativeImages?.find(entry => entry.name === item.name)?.imageTask?.taskId === item.taskId
+    && project.value?.assets?.find(asset => asset.id === item.assetId)?.derivativeImages?.find(entry => entry.name === item.name)?.imageTask?.state === "failed").map(item => item.key);
+  return { retryableKeys, failures };
+}
 async function generateDerivativeImage(id: string, name: string) {
   await flushAssetSaves();
   if (shotEditsDirty()) { error.value = "请先保存或放弃未保存的分镜修改"; return; }
@@ -2161,7 +2218,7 @@ async function generateDerivativeImage(id: string, name: string) {
   if (assetHasEdits(draft) || visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存资产设定和全剧视觉风格"; return; }
   if (asset.derivativeImages?.find(item => item.name === name)?.imageTask?.state === "pending") { error.value = "该衍生项已有待核查任务"; return; }
   const identity = getNodeModelIdentity(choice);
-  const prompt = [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
+  const prompt = derivativeImagePrompt(current, asset, name);
   const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: imageSettings.value.size, ratio: imageSettings.value.ratio, other: { ...imageSettings.value.other } };
   busy.value = true; error.value = ""; progress.value = "正在查询衍生图片费用…";
   try {
@@ -4398,6 +4455,17 @@ async function startAutoProduction() {
       });
       if (!latestEpisode()?.shots?.length) await step(item.number, "生成分镜板", () => generateScriptStoryboard(signal, textChoice, { model: selectedVideoModel, resolution: config.videoResolution, ratio: config.videoRatio }));
       if (!latestEpisode()?.shotsConfirmed) await step(item.number, "确认分镜", () => saveShots(true));
+      // 衍生图失败不中止：引用它的板会在提交视频时被拦截并列入汇总。
+      await step(item.number, "生成衍生图", async () => {
+        const result = await generateDerivativeBatch(item.id, false, signal);
+        let failures = result.failures;
+        if (result.retryableKeys.length && autoFallbackImageModel.value && !stopped()) {
+          autoProgress.value = `第 ${item.number} 集 · 使用备用模型生成衍生图`;
+          const retry = await generateDerivativeBatch(item.id, true, signal, result.retryableKeys);
+          failures = [...failures.filter(failure => !failure.key || !result.retryableKeys.includes(failure.key)), ...retry.failures];
+        }
+        videoErrors.push(...failures.map(failure => `第 ${item.number} 集 · 衍生图：${failure.message}`));
+      });
       for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
         if (shot.reviewIssues?.length) { videoErrors.push(`第 ${item.number} 集 · 板 ${index + 1}：保存前核对发现问题，已跳过，请复核后手动生成`); continue; }
         if (shot.videoPrompt?.trim() && !promptOutdated(shot)) continue;
@@ -4405,8 +4473,13 @@ async function startAutoProduction() {
         queueVideo(item.id, shot.id);
       }
       if (!latestEpisode()?.shotsConfirmed) await step(item.number, "确认分镜", () => saveShots(true));
-      await step(item.number, "同步画布", syncShotsToCanvas);
-      if (latestEpisode()?.shots?.some(shot => shot.assetRefs?.length)) await step(item.number, "同步资产", syncAssetsToCanvas);
+      // 画布同步只是辅助，出错（如画布被手动修改）记入汇总，不中止自动做剧。
+      const canvasStep = (label: string, action: () => Promise<void>) => step(item.number, label, async () => {
+        await action();
+        if (error.value) { videoErrors.push(`第 ${item.number} 集 · ${label}：${error.value}`); error.value = ""; }
+      });
+      await canvasStep("同步画布", syncShotsToCanvas);
+      if (latestEpisode()?.shots?.some(shot => shot.assetRefs?.length)) await canvasStep("同步资产", syncAssetsToCanvas);
       if (!choice) continue;
       for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
         if (shot.reviewIssues?.length) continue;
