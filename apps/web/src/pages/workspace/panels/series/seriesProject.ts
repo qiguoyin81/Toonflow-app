@@ -227,7 +227,7 @@ export function mergeAssets(project: SeriesProject, episodeId: string, output: u
   return projectSchema.parse({ ...project, assets });
 }
 
-export function updateAsset(project: SeriesProject, assetId: string, change: { name?: string; description?: string; prompt?: string }): SeriesProject {
+export function updateAsset(project: SeriesProject, assetId: string, change: { name?: string; description?: string; prompt?: string; derivativeNotes?: Record<string, string> }): SeriesProject {
   const original = project.assets?.find(asset => asset.id === assetId);
   if (!original) throw new Error("资产不存在");
   const name = (change.name ?? original.name).trim();
@@ -235,7 +235,7 @@ export function updateAsset(project: SeriesProject, assetId: string, change: { n
   const contentChanged = (change.description ?? original.description) !== original.description || (change.prompt ?? original.prompt) !== original.prompt;
   const changed = nameChanged || contentChanged;
   const needsShotReview = contentChanged || (nameChanged && !!original.name && !!name);
-  const next = project.assets!.map(asset => asset.id === assetId ? { ...asset, ...change, ...(changed ? { history: [...(asset.history ?? []), { name: asset.name, description: asset.description, prompt: asset.prompt, savedAt: new Date().toISOString() }] } : {}) } : asset);
+  const next = project.assets!.map(asset => asset.id === assetId ? { ...asset, ...change, ...(change.derivativeNotes && !Object.keys(change.derivativeNotes).length ? { derivativeNotes: undefined } : {}), ...(changed ? { history: [...(asset.history ?? []), { name: asset.name, description: asset.description, prompt: asset.prompt, savedAt: new Date().toISOString() }] } : {}) } : asset);
   const keys = next.filter(asset => asset.name.trim()).map(asset => `${asset.kind}:${asset.name.trim().toLocaleLowerCase()}`);
   if (new Set(keys).size !== keys.length) throw new Error("相同类别的资产名称不能重复");
   return projectSchema.parse({ ...project, assets: next, episodes: needsShotReview ? project.episodes.map(episode => episode.shots?.some(shot => shot.assetRefs?.some(ref => ref.assetId === assetId)) ? { ...episode, shotsConfirmed: false, shots: episode.shots.map(shot => shot.assetRefs?.some(ref => ref.assetId === assetId) && shot.selectedVideoId ? { ...shot, videoNeedsReview: true } : shot) } : episode) : project.episodes });

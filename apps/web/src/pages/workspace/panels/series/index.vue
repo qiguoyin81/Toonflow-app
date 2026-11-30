@@ -348,7 +348,7 @@
             <details v-if="asset.derivatives?.length" class="assetVersions"><summary>衍生项（{{ asset.derivatives.length }}）</summary>
               <div v-for="name in asset.derivatives" :key="name" class="derivativeItem">
                 <strong>{{ name }}</strong>
-                <span v-if="asset.derivativeNotes?.[name]">{{ asset.derivativeNotes[name] }}</span>
+                <el-input :modelValue="asset.derivativeNotes?.[name] ?? ''" type="textarea" :rows="2" :maxlength="500" placeholder="该状态相对基础设定的可见变化，例：左额缠白纱布、嘴角淤青" :aria-label="`${name}衍生描述`" :disabled="busy && !assetSaving" @update:modelValue="setDerivativeNote(asset, name, $event)" @change="queueAssetSave(asset.id)" />
                 <template v-for="item in [asset.derivativeImages?.find(value => value.name === name)]" :key="name">
                   <assetImage v-if="item?.selectedImageId && item.images.find(image => image.id === item.selectedImageId)" :directory="workspace.project!.directory" :path="item.images.find(image => image.id === item.selectedImageId)!.path" :mimeType="item.images.find(image => image.id === item.selectedImageId)!.mimeType" :label="`${asset.name} · ${name}`" />
                   <span v-else class="assetEpisode">暂无已采用的衍生图片</span>
@@ -606,7 +606,12 @@ function isReusedAsset(asset: SeriesAsset) {
 }
 function assetHasEdits(asset: SeriesAsset) {
   const saved = project.value?.assets?.find(item => item.id === asset.id);
-  return !!saved && (saved.name !== asset.name || saved.description !== asset.description || saved.prompt !== asset.prompt);
+  return !!saved && (saved.name !== asset.name || saved.description !== asset.description || saved.prompt !== asset.prompt
+    || JSON.stringify(saved.derivativeNotes ?? {}) !== JSON.stringify(asset.derivativeNotes ?? {}));
+}
+// 草稿与已保存资产共用同一个描述对象，编辑时整体替换，不能原地修改。
+function setDerivativeNote(asset: SeriesAsset, name: string, value: string) {
+  asset.derivativeNotes = { ...asset.derivativeNotes, [name]: value };
 }
 watch([assetFilter, selectedId], () => { assetPage.value = 1; });
 watch(() => filteredAssets.value.length, length => { assetPage.value = Math.min(assetPage.value, Math.max(1, Math.ceil(length / assetPageSize.value))); });
@@ -1918,12 +1923,14 @@ async function saveAsset(id: string) {
   const saved = project.value?.assets?.find(item => item.id === id);
   if (saved && !assetHasEdits(asset)) return;
   const { kind, name: enteredName, description, prompt } = asset;
+  const enteredNotes = asset.derivativeNotes;
+  const derivativeNotes = Object.fromEntries(Object.entries(enteredNotes ?? {}).map(([key, note]) => [key, note.trim().slice(0, 500)]).filter(([, note]) => note));
   const name = enteredName.trim();
   if (shotEditsDirty()) { error.value = "请先保存或放弃未保存的分镜修改"; return; }
   assetSaving.value = true;
   try {
     await runChange("正在保存资产…", async current => {
-      if (saved) return updateAsset(current, id, { name, description, prompt });
+      if (saved) return updateAsset(current, id, { name, description, prompt, derivativeNotes });
       const episodeId = asset.episodeIds?.[0];
       if (!episodeId || !current.episodes.some(episode => episode.id === episodeId)) throw new Error("分集不存在");
       return { ...current, assets: [...(current.assets ?? []), { id, kind, name, description, prompt, episodeIds: [episodeId], images: [] }] };
@@ -1934,6 +1941,7 @@ async function saveAsset(id: string) {
     ...(asset.name !== enteredName ? { name: asset.name } : {}),
     ...(asset.description !== description ? { description: asset.description } : {}),
     ...(asset.prompt !== prompt ? { prompt: asset.prompt } : {}),
+    ...(asset.derivativeNotes !== enteredNotes ? { derivativeNotes: asset.derivativeNotes } : {}),
   };
   refreshAssetDraft(id);
   const draft = assetDrafts.value.find(item => item.id === id);
@@ -2001,7 +2009,7 @@ async function generateDerivativeImage(id: string, name: string) {
   const base = asset?.images.find(image => image.id === asset.selectedImageId);
   if (!directory || !current || !choice || !asset || !draft || busy.value) return;
   if (!base) { error.value = "请先生成并采用原资产图片，作为衍生图参考"; return; }
-  if (asset.name !== draft.name || asset.description !== draft.description || asset.prompt !== draft.prompt || visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存资产设定和全剧视觉风格"; return; }
+  if (assetHasEdits(draft) || visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存资产设定和全剧视觉风格"; return; }
   if (asset.derivativeImages?.find(item => item.name === name)?.imageTask?.state === "pending") { error.value = "该衍生项已有待核查任务"; return; }
   const identity = getNodeModelIdentity(choice);
   const prompt = [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
