@@ -1820,7 +1820,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     };
     if (!spec) {
       sceneProgressTitle.value = "解析视频风格";
-      try { const result = await ai.generate({ ...identity, ...stylePrompt(knownStyle), onEvent, signal }, snapshot); if (result.text.trim().length >= 20) spec = result.text.trim(); }
+      try { const result = await ai.generate({ ...identity, ...stylePrompt(knownStyle, current.sources.find(source => source.id === current.scriptSourceId)?.text || episode.script), onEvent, signal }, snapshot); if (result.text.trim().length >= 20) spec = result.text.trim(); }
       catch { signal?.throwIfAborted(); /* 解析失败时使用用户指定的风格继续提取。 */ }
       if (spec) {
         signal?.throwIfAborted();
