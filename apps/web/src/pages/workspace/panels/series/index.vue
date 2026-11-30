@@ -2179,7 +2179,8 @@ async function generateAssetImage(id: string) {
   if (!error.value && project.value?.assets?.find(item => item.id === id)?.imageTask?.state === "succeeded") { refreshShots(selectedId.value); await syncAssetCanvases(id); }
 }
 function derivativeImagePrompt(current: SeriesProject, asset: SeriesAsset, name: string) {
-  return [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
+  // 版式与原资产图一致（角色仍为四视角设定图），衍生图与原图作为参考时表现方式相同。
+  return [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), assetLayout(asset.kind), `以参考图为原资产，保持同一主体及其身份和结构，版式与参考图一致，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
 }
 // 自动做剧用：为本集分镜实际引用、尚未采用图片的衍生状态逐个生成，不弹窗确认，完成即采用。
 // ACT: 逐个串行生成，单集用到的衍生状态通常不多；数量大时改为沿用资产批量的并发路由。
