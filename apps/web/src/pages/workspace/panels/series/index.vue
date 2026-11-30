@@ -1045,7 +1045,9 @@ async function generateStoryboardImages(indexes: number[]) {
       if (!project.value || workspace.project?.directory !== directory || selectedId.value !== episode.id) throw new Error("工作区或分集已切换，已完成的格已保存");
       const latest = project.value.episodes.find(item => item.id === episode.id)?.shots?.find(item => item.id === shotId);
       if (!latest) throw new Error("分镜已不存在");
-      const images = [...(latest.storyboardImages ?? []).filter(item => item.label !== target.label), { label: target.label, path: file.path, mimeType: file.mimeType, basis: target.basis }];
+      const previous = latest.storyboardImages?.find(item => item.label === target.label);
+      const binding = previous?.nodeId ? { canvasId: previous.canvasId, nodeId: previous.nodeId, syncedPath: previous.syncedPath } : {};
+      const images = [...(latest.storyboardImages ?? []).filter(item => item.label !== target.label), { label: target.label, path: file.path, mimeType: file.mimeType, basis: target.basis, ...binding }];
       await persist(setShotStoryboardImages(project.value, episode.id, shotId, images), directory);
       refreshShots(episode.id);
     }
@@ -3438,6 +3440,50 @@ function assetSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
       || refs.images.some((image, index) => bound[index]?.assetId !== image.assetId || bound[index]?.derivative !== image.derivative || bound[index]?.imageId !== image.imageId || !bound[index]?.ready);
   });
 }
+function storyboardSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
+  return (episode.shots ?? []).some(shot => shot.canvas && shot.storyboardImages?.some(image => !image.nodeId || image.syncedPath !== image.path));
+}
+// 分镜图节点摆在本板视频节点右侧，只供对照，不连线：连到视频节点的图片会作为参考图提交给视频模型。
+async function syncStoryboardImageNodes(directory: string, episodeId: string, canvas: CanvasContext) {
+  const episode = project.value?.episodes.find(item => item.id === episodeId);
+  for (const [shotIndex, original] of (episode?.shots ?? []).entries()) {
+    if (original.canvas?.canvasId !== canvas.id || !original.storyboardImages?.length) continue;
+    const order = boardShotOutline(original.description).shots.map(item => item.label);
+    const entries = [...original.storyboardImages].sort((a, b) => (order.indexOf(a.label) + 1 || 99) - (order.indexOf(b.label) + 1 || 99));
+    for (const [panelIndex, entry] of entries.entries()) {
+      if (workspace.project?.directory !== directory || project.value?.episodes.find(item => item.id === episodeId)?.canvasPath !== canvas.id) throw new Error("分集画布或工作区已切换，请重新同步");
+      if (entry.nodeId && entry.canvasId !== canvas.id) continue;
+      const identity = `${original.id}:${entry.label}`;
+      let nodeId = entry.nodeId;
+      if (nodeId) reconcilePendingCanvasNode(directory, episodeId, canvas.id, "storyboard", identity, nodeId);
+      else {
+        const pending = await recoverableCanvasNode(directory, episodeId, canvas, "storyboard", identity, {
+          type: "remote-imageNode", position: { x: 1000 + panelIndex * 240, y: shotIndex * 300 }, label: `板${shotIndex + 1} · ${entry.label}`,
+        });
+        nodeId = pending.nodeId;
+        await saveStoryboardBinding(directory, episodeId, original.id, entry.label, { canvasId: canvas.id, nodeId });
+        clearPendingCanvasNode(pending.key);
+      }
+      if (entry.nodeId && entry.syncedPath === entry.path) continue;
+      if (entry.syncedPath) {
+        const result = await canvas.call({ name: "getCanvasNodes", args: { canvasId: canvas.id, nodeIds: [nodeId], path: ["outputs", "image", "value", "url"], textLimit: 4000 } });
+        const node = z.object({ nodes: z.array(z.object({ value: z.string(), truncated: z.array(z.unknown()) }).passthrough()).length(1) }).passthrough().parse(result).nodes[0]!;
+        if (node.truncated.length || (node.value !== entry.syncedPath && node.value !== entry.path)) throw new Error(`第 ${shotIndex + 1} 板「${entry.label}」的画布图片已被修改，请先检查画布`);
+      }
+      await canvas.call({ name: "nodeTools", args: { nodeId, name: "node:setImage", args: { path: entry.path, mimeType: entry.mimeType } } });
+      await saveStoryboardBinding(directory, episodeId, original.id, entry.label, { canvasId: canvas.id, nodeId, syncedPath: entry.path });
+    }
+  }
+}
+async function saveStoryboardBinding(directory: string, episodeId: string, shotId: string, label: string, binding: { canvasId: string; nodeId: string; syncedPath?: string }) {
+  if (!project.value) throw new Error("工作区已关闭");
+  const shot = project.value.episodes.find(item => item.id === episodeId)?.shots?.find(item => item.id === shotId);
+  if (!shot) throw new Error("分镜已不存在");
+  // 只在仍是同一张图时记录已同步路径；同步期间重画了这一格，则留待下一次同步。
+  const images = (shot.storyboardImages ?? []).map(item => item.label !== label ? item
+    : { ...item, canvasId: binding.canvasId, nodeId: binding.nodeId, ...(binding.syncedPath === undefined ? {} : item.path === binding.syncedPath ? { syncedPath: binding.syncedPath } : {}) });
+  await persist(setShotStoryboardImages(project.value, episodeId, shotId, images), directory);
+}
 function textSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
   return episodeTextItems(episode).some(item => episode.canvasTextNodes?.find(binding => binding.key === item.key)?.lastText !== item.text);
 }
@@ -3519,7 +3565,7 @@ function scheduleDraftSync() {
   const preparationPending = storyboardCanvas.value?.episodeId === episode.id && storyboardCanvas.value.pending;
   if (!preparationPending && !locallyChangedEpisodes.has(episode.id)) return;
   const boardsPending = !deferredScriptBoardEpisodes.has(episode.id) && episode.shots?.some(shot => !shot.canvas);
-  if (!preparationPending && (!episode.canvasPath || (!textSyncPending(episode) && !assetSyncPending(episode) && !boardsPending))) return;
+  if (!preparationPending && (!episode.canvasPath || (!textSyncPending(episode) && !assetSyncPending(episode) && !boardsPending && !storyboardSyncPending(episode)))) return;
   const directory = workspace.project?.directory, episodeId = episode.id;
   if (!directory) return;
   draftSyncTimer = setTimeout(async () => {
@@ -3568,6 +3614,7 @@ async function syncDraftShotsToCanvas(prepare = false) {
     await syncEpisodeText(directory, episode.id, target.canvas);
     if (episode.shots?.length && !deferredScriptBoardEpisodes.has(episode.id)) await syncEpisodeShots(directory, episode.id, target.canvas);
     await syncEpisodeAssets(directory, episode.id, target.canvas, true, true);
+    await syncStoryboardImageNodes(directory, episode.id, target.canvas);
     await target.flush();
     refreshShots(episode.id);
     return true;
