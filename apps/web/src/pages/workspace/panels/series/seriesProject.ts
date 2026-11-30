@@ -449,8 +449,21 @@ export function parseStoryboard(output: unknown, scenes: SeriesScene[], assets: 
   if (!boards.success) throw new Error("分镜板解析失败，请重新生成");
   return boards.data.map(item => {
     const scene = scenes[item.sceneIndex - 1]!.title;
-    const names = [scene, ...item.characters, ...item.props, ...Object.keys(item.derivatives), ...Array.from(item.prompt.matchAll(/@([^\s@，。！？、；：,.!?;:()（）【】]+)/g), match => match[1]!)];
-    const assetRefs = assets.filter(asset => asset.name && names.some(name => name.includes(asset.name))).map(asset => {
+    const key = (name: string) => name.trim().toLocaleLowerCase();
+    const aliases = (asset: SeriesAsset) => [asset.name, ...(asset.aliases ?? [])].map(key).filter(Boolean);
+    // 名单字段按名称或别名完全匹配；@引用后可能紧跟正文，取开头命中的最长名称；场景再用分场标题的地点部分兜底。
+    const exact = new Set([...item.characters, ...item.props, ...Object.keys(item.derivatives)].map(key));
+    const mentions = Array.from(item.prompt.matchAll(/@([^\s@，。！？、；：,.!?;:()（）【】]+)/g), match => key(match[1]!));
+    // 单字名称容易是其他词的开头，只接受完全一致。
+    const hit = (mention: string, name: string) => mention === name || name.length >= 2 && mention.startsWith(name);
+    const mentioned = new Set(mentions.flatMap(mention => {
+      const hits = assets.filter(asset => aliases(asset).some(name => hit(mention, name)));
+      const longest = Math.max(0, ...hits.flatMap(asset => aliases(asset).filter(name => hit(mention, name)).map(name => name.length)));
+      return hits.filter(asset => aliases(asset).some(name => hit(mention, name) && name.length === longest)).map(asset => asset.id);
+    }));
+    const place = key(scene.split("·")[0]!.replace(/\s*\d+$/, ""));
+    const assetRefs = assets.filter(asset => asset.name.trim() && (aliases(asset).some(name => exact.has(name)) || mentioned.has(asset.id)
+      || asset.kind === "scene" && place.length >= 2 && aliases(asset).some(name => name.length >= 2 && (place.includes(name) || name.includes(place))))).map(asset => {
       // 模型可能照抄设定中的「状态名（描述）」，只取括号前的名称；不在已有衍生中的状态按原资产处理。
       const state = Object.entries(item.derivatives).find(([key]) => [asset.name, ...(asset.aliases ?? [])].some(name => name.trim() === key))?.[1].replace(/[（(].*$/, "").trim();
       const derivative = state && asset.derivatives?.includes(state) ? state : undefined;
