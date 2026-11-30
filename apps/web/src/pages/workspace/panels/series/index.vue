@@ -3192,7 +3192,10 @@ async function syncEpisodeShots(directory: string, episodeId: string, canvas: Ca
     // The canvas can contain a local edit even when there is nothing to push.
     if (binding.lastPrompt === desired && !original.promptSyncPending) continue;
     if (binding.lastPrompt !== desired) {
-      await canvas.call({ name: "nodeTools", args: { nodeId: binding.nodeId, name: "node:setPrompt", args: { prompt: desired } } });
+      // 用户可能在画布节点里改过提示词；除显式重置外，改过就停下，由用户先提取再同步。
+      const actual = await readCanvasPrompt(canvas, binding.nodeId);
+      if (original.promptSyncPending !== "reset" && !canReplaceCanvasPrompt(original, actual, desired)) throw new Error(`第 ${index + 1} 板画布提示词已修改，请先提取后同步`);
+      if (actual !== desired) await canvas.call({ name: "nodeTools", args: { nodeId: binding.nodeId, name: "node:setPrompt", args: { prompt: desired } } });
     }
     checkpoints.set(original.id, desired);
   }
