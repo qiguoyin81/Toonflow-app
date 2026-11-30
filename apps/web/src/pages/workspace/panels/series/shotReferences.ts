@@ -50,6 +50,16 @@ export function shotReferences(shot: SeriesShot, assets: SeriesAsset[]) {
   return { images, voices, voiceLabels: dialogueVoices.labels, available, legacy: [...slots, ...voiceSlots] };
 }
 
+// 视频提示词生成时所依据的分镜内容；之后场景、画面、对白、时长或关联资产变化，提示词即未随分镜更新。
+export function promptBasis(shot: SeriesShot) {
+  return JSON.stringify([shot.scene, shot.description, shot.dialogue, shot.duration, [...new Set((shot.assetRefs ?? []).map(ref => ref.assetId))].sort()]);
+}
+
+// 未记录依据的旧提示词无法判断，按未过期处理。
+export function promptOutdated(shot: SeriesShot) {
+  return !!shot.videoPrompt?.trim() && !!shot.videoPromptBasis && shot.videoPromptBasis !== promptBasis(shot);
+}
+
 export function shotReferencePrompt(shot: SeriesShot, refs: ReturnType<typeof shotReferences>) {
   const saved = shot.videoPrompt && normalizeBoardMediaSlots(shot.videoPrompt).trim();
   if (!saved && shot.boardTitle) return nativeBoardTemplate(shot, refs);

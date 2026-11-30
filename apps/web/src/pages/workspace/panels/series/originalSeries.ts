@@ -48,7 +48,7 @@ const projectFields = ["sourceVideoMode", "sourceVideoRole", "sourceVideoCharact
 const episodeFields = ["sourceVideo", "canvasTextNodes", "sceneHistory", "shotHistory", "exportTask", "exports"] as const;
 const sceneFields = ["dialogue", "inferredDialogue", "sourceShot", "reversePrompt", "replacePerson"] as const;
 const assetFields = ["description", "aliases", "derivativeNotes", "derivativeImages", "history", "imageTask", "images"] as const;
-const boardFields = ["assetRefs", "videoPromptRefs", "promptSyncPending", "videoTask", "videos", "videoNeedsReview", "reviewIssues"] as const;
+const boardFields = ["assetRefs", "videoPromptRefs", "promptSyncPending", "videoTask", "videos", "videoNeedsReview", "reviewIssues", "videoPromptBasis"] as const;
 
 export function isOriginalSeries(value: unknown): value is Row {
   return typeof value === "object" && value !== null && "toonflowSeries" in value && value.toonflowSeries === true;
