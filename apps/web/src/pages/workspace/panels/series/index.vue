@@ -1831,6 +1831,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     sceneProgressTitle.value = "提取资产"; sceneProgressText.value = ""; sceneProgressUsage.value = "";
     const result = await ai.generate({ ...identity, ...assetPrompt(spec || knownStyle, episode.scenes ?? [], current.assets ?? []), onEvent, signal }, snapshot);
     signal?.throwIfAborted();
+    if (result.truncated) throw new Error("模型输出达到上限，资产清单不完整，未保存。请改用输出上限更高的模型后重试");
     const items = z.array(z.object({ group: z.enum(["character", "scene", "prop"]), name: z.string(), prompt: z.string(), aliases: z.array(z.string()).optional(), derivatives: z.array(z.string()).optional(), sourceScenes: z.array(z.number()).optional() }).passthrough()).max(500).parse(readModelJsonList(result.text));
     const assets = normalizeAssets(items);
     if (!assets.length) throw new Error("未提取到资产，请检查分场内容后重试");
