@@ -35,13 +35,13 @@
           :aria-expanded="!row.item.isLeaf ? expandedSet.has(row.item.key) : undefined" :aria-selected="currentKey === row.item.key" :aria-checked="multiple && row.item.type !== 'node' ? checkedKeys.has(row.item.key) : undefined"
           :draggable="!busy && !creating && row.item.type !== 'node'"
           @dragstart.stop="startDrag($event, row.item)" @dragend.stop="clearDrag" @dragover.stop="dragOver($event, row.item)" @dragleave.stop="dragLeave" @drop.stop="dropFiles($event, row.item)"
-          @click="clickRow(row.item)" @dblclick.stop="selectNode(row.item, false)" @contextmenu.stop.prevent="openMenu($event, row.item)">
+          @click="clickRow(row.item)" @dblclick.stop="openRow(row.item)" @contextmenu.stop.prevent="openMenu($event, row.item)">
           <span class="expandIcon" :class="{ expanded: expandedSet.has(row.item.key), loading: loadingKeys.has(row.item.key) }" aria-hidden="true" @click.stop="focusRow(row.item); toggleExpanded(row.item)">
             <icon-loader-2 v-if="loadingKeys.has(row.item.key)" :size="13" />
             <icon-chevron-right v-else-if="!row.item.isLeaf" :size="13" />
           </span>
           <el-checkbox v-if="multiple" :modelValue="checkedKeys.has(row.item.key)" :disabled="row.item.type === 'node'" :aria-label="`选择 ${row.item.displayLabel || row.item.name}`" :tabindex="-1" @click.stop @change="toggleChecked(row.item)" />
-          <span class="fileItem" :class="{ cutItem: isCut(data) }" :title="itemTitle(data)" @dblclick.stop="selectNode(data, false)">
+          <span class="fileItem" :class="{ cutItem: isCut(data) }" :title="itemTitle(data)" @dblclick.stop="openRow(data)">
             <icon-folder-open v-if="data.nodeType === 'canvasGroup' && expandedSet.has(data.key)" :size="16" aria-hidden="true" />
             <icon-folder v-else-if="data.nodeType === 'canvasGroup'" :size="16" aria-hidden="true" />
             <component v-else-if="data.nodeId" :is="getNodeIcon(data.nodeType) ?? IconBox" :size="16" aria-hidden="true" />
@@ -66,13 +66,13 @@
             <el-dropdown-item command="newFolder" :disabled="busy">新建文件夹…</el-dropdown-item>
             <el-dropdown-item v-if="!isMobile && !isRemoteConnection" command="reveal" :disabled="busy">以资源管理器打开</el-dropdown-item>
             <el-dropdown-item command="copy" :disabled="busy || !menuItem.path" divided>复制</el-dropdown-item>
-            <el-dropdown-item command="cut" :disabled="busy || !menuItem.path">剪切</el-dropdown-item>
+            <el-dropdown-item command="cut" :disabled="busy || !menuItem.path || isSharedSeriesMediaPath(menuItem.path)">剪切</el-dropdown-item>
             <el-dropdown-item command="paste" :disabled="busy || !clipboard?.items.length">粘贴</el-dropdown-item>
           </template>
           <el-dropdown-item command="copyPath" :divided="menuItem.type !== 'node'">{{ menuItem.type === 'node' ? "复制画布相对路径" : "复制路径（相对）" }}</el-dropdown-item>
           <el-dropdown-item command="copyAbsolutePath">{{ menuItem.type === 'node' ? "复制画布绝对路径" : "复制绝对路径" }}</el-dropdown-item>
-          <el-dropdown-item v-if="menuItem.type !== 'node' && menuItem.path" command="rename" :disabled="busy" divided>重命名</el-dropdown-item>
-          <el-dropdown-item v-if="menuItem.path && menuItem.nodeType !== 'canvasGroup'" command="delete" :disabled="busy" :divided="menuItem.type === 'node'" class="deleteAction">删除</el-dropdown-item>
+          <el-dropdown-item v-if="menuItem.type !== 'node' && menuItem.path" command="rename" :disabled="busy || isSharedSeriesMediaPath(menuItem.path)" divided>重命名</el-dropdown-item>
+          <el-dropdown-item v-if="menuItem.path && menuItem.nodeType !== 'canvasGroup'" command="delete" :disabled="busy || (menuItem.type !== 'node' && isSharedSeriesMediaPath(menuItem.path))" :divided="menuItem.type === 'node'" class="deleteAction">删除</el-dropdown-item>
         </el-dropdown-menu>
       </template>
     </el-dropdown>
@@ -80,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, useId, watch, type ShallowRef } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, useId, watch, type ShallowRef } from "vue";
 import axios from "axios";
 import type { IDockviewPanelProps } from "dockview-vue";
 import type { DropdownInstance } from "element-plus";
@@ -92,12 +92,12 @@ import { settingsStorage } from "@/stores/settings";
 import { writeClipboardText } from "@/lib/clipboard";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
 import { t, translate } from "@toonflow/i18n/vue";
-import { isCanvasFile } from "@/pages/workspace/canvasFile";
+import { isCanvasFile, isSharedSeriesMediaPath } from "@/pages/workspace/canvasFile";
 import { extensionCandidates, extensionIcon, listExtensions } from "../extensions";
 import { getNodeIcon } from "../../canvas/loadNodeComponent";
 import type { DocumentNode, DocumentNodeOptions } from "../../canvas/canvasFiles";
 
-type CanvasNodeSelection = { canvasPath: string; nodeId: string; label: string };
+type CanvasNodeSelection = { canvasPath: string; nodeId: string; label: string; treePath?: string };
 type FileSelection = { filePath: string; label: string };
 export type TreeSelection = CanvasNodeSelection | FileSelection;
 export type FileAction = "copy" | "rename" | "move" | "delete" | "reveal" | "create" | "mkdir" | "openWith";
@@ -112,6 +112,7 @@ export type FileTreeItem = {
   parentKey?: string;
   displayLabel?: string;
   nodeLocations?: string[];
+  treePath?: string;
 };
 type TreeRow = { item: FileTreeItem; level: number; parentKey?: string; position: number; size: number };
 
@@ -162,6 +163,10 @@ let locatingKey: string | undefined;
 const assetNodes = new Map<AbortSignal, Promise<Map<string, DocumentNode[]>>>();
 let treeController = new AbortController();
 const busy = ref(false);
+const openDocumentCanvas = inject<(directory: string, path: string) => Promise<void>>("openDocumentCanvas");
+function isSeriesCanvas(path: string) {
+  return /^画布\/(?:剧本|资产|分集\/第\d{3,}集)\.json$/.test(path);
+}
 const rootItem = computed<FileTreeItem>(() => ({ key: "root", name: directory.value?.split(/[\\/]/).filter(Boolean).at(-1) ?? translate("工作区"), path: "", type: "directory" }));
 const expandedSet = computed(() => new Set(expandedKeys.value));
 const checkedKeys = computed(() => new Set(checkedItems.value.map(item => item.key)));
@@ -274,6 +279,10 @@ function toggleExpanded(item: FileTreeItem) {
 }
 function clickRow(item: FileTreeItem) {
   focusRow(item);
+  if (searchTerm.value.trim() && item.type === "canvas" && isSeriesCanvas(item.path)) {
+    void openRow(item);
+    return;
+  }
   toggleExpanded(item);
   selectNode(item, true);
 }
@@ -305,7 +314,8 @@ function canDrop(item: FileTreeItem) {
   const source = dragged.value;
   if (!source || source.directory !== directory.value || busy.value || creating.value || item.type !== "directory") return false;
   const destination = pathIdentity(item.path);
-  return source.items.every(entry => entry.type !== "directory" || (destination !== pathIdentity(entry.path) && !destination.startsWith(`${pathIdentity(entry.path)}/`)))
+  return source.items.every(entry => !isSharedSeriesMediaPath(entry.path)
+    && (entry.type !== "directory" || (destination !== pathIdentity(entry.path) && !destination.startsWith(`${pathIdentity(entry.path)}/`))))
     && source.items.some(entry => pathIdentity(parentPath(entry.path)) !== destination);
 }
 function dragOver(event: DragEvent, item: FileTreeItem) {
@@ -341,7 +351,7 @@ function itemIcon(item: FileTreeItem) {
   return extensionIcon({ kind: "file", directory: directory.value, path: item.path, label: item.name });
 }
 function itemTitle(item: FileTreeItem) {
-  return item.displayLabel ? `${item.displayLabel}\nID: ${item.nodeId}\n${item.path}\n${item.nodeLocations?.join("\n") ?? ""}`
+  return item.displayLabel ? [item.displayLabel, item.nodeId && `ID: ${item.nodeId}`, item.path, ...(item.nodeLocations ?? [])].filter(Boolean).join("\n")
     : item.type === "node" ? `${item.name}\nID: ${item.nodeId}\n${item.path}` : searchTerm.value.trim() ? item.path : item.name;
 }
 onMounted(() => { void listExtensions().catch(showActionError); });
@@ -350,8 +360,8 @@ async function openMenu(event: Event, item: FileTreeItem) {
   event.preventDefault();
   event.stopPropagation();
   menu.value?.handleClose();
-  menuItem.value = item;
   focusRow(item);
+  menuItem.value = item;
   const target = event instanceof KeyboardEvent ? document.getElementById(`${treeId}-${rowIndexes.value.get(item.key)}`) ?? treeContent.value
     : event.target instanceof Element ? event.target.closest<HTMLElement>(".treeRow, .treeContent") : undefined;
   const rect = event instanceof MouseEvent ? new DOMRect(event.clientX, event.clientY, 0, 0) : target?.getBoundingClientRect() ?? new DOMRect();
@@ -383,7 +393,7 @@ function onTreeKeydown(event: KeyboardEvent) {
     } else if (event.key === "ArrowLeft" && !searchTerm.value.trim()) {
       if (expandedSet.value.has(item.key)) collapseNode(item);
       else { const parentIndex = rowIndexes.value.get(treeRows.value[index]?.parentKey ?? ""); if (parentIndex !== undefined) target = treeRows.value[parentIndex]; }
-    } else if (item.path && event.key === "Enter") { toggleExpanded(item); selectNode(item, false); }
+    } else if (item.path && event.key === "Enter") { if (item.type === "canvas" && isSeriesCanvas(item.path)) void openRow(item); else { toggleExpanded(item); selectNode(item, false); } }
     else if (item.path && event.key === " ") { if (multiple.value) toggleChecked(item); else toggleExpanded(item); }
     if (target) focusRow(target.item, true);
     return;
@@ -564,13 +574,22 @@ function fileExtension(item: FileTreeItem) {
   return index > 0 ? item.name.slice(index + 1).toLowerCase() : "";
 }
 
+async function openRow(item: FileTreeItem) {
+  if (item.type !== "canvas" || !isSeriesCanvas(item.path) || !openDocumentCanvas || !directory.value) {
+    selectNode(item);
+    return;
+  }
+  try { await openDocumentCanvas(directory.value, item.path); }
+  catch (error) { showActionError(error); }
+}
+
 function selectNode(item: FileTreeItem, preview = false) {
   focusedItem.value = item;
   if (searchTerm.value.trim() && (item.type === "directory" || item.type === "canvas" || item.nodeType === "canvasGroup")) { locateItem(item); return; }
   if (item.nodeType === "canvasGroup") return;
   const selection: TreeSelection | undefined = item.type === "node" && item.nodeId
-    ? { canvasPath: item.path, nodeId: item.nodeId, label: item.name }
-    : item.type === "file" ? { filePath: item.path, label: item.name } : undefined;
+    ? { canvasPath: item.path, nodeId: item.nodeId, label: item.name, treePath: item.treePath }
+    : item.type === "file" ? { filePath: item.path, label: item.displayLabel ?? item.name } : undefined;
   if (!selection) return;
   emit("selectNode", selection);
   emit("open", selection, preview);
@@ -580,7 +599,7 @@ function selectNode(item: FileTreeItem, preview = false) {
 function syncCurrentSelection() {
   const selection = activeSelection.value;
   const key = locatingKey ?? (!selection ? undefined : "nodeId" in selection
-    ? JSON.stringify(["node", selection.canvasPath, selection.nodeId])
+    ? JSON.stringify(["node", selection.treePath ?? selection.canvasPath, selection.nodeId])
     : JSON.stringify(["file", selection.filePath]));
   currentKey.value = key;
   if (locatingKey) {
@@ -610,9 +629,10 @@ function refreshTree() {
 }
 
 function locateItem(item: FileTreeItem) {
-  const parts = item.path.split("/");
+  const location = item.treePath ?? item.path;
+  const parts = location.split("/");
   const keys = parts.slice(0, -1).map((_part, index) => JSON.stringify(["directory", parts.slice(0, index + 1).join("/")]));
-  if (item.type === "node") keys.push(JSON.stringify(["canvas", item.path]));
+  if (item.type === "node") keys.push(JSON.stringify(["canvas", location]));
   if (item.type === "directory" || item.type === "canvas" || item.nodeType === "canvasGroup") keys.push(item.key);
   expandedKeys.value = [...new Set([...expandedKeys.value, ...keys])];
   locatingKey = item.key;
@@ -624,7 +644,7 @@ function locateCurrent() {
   const selection = activeSelection.value;
   if (!selection) return;
   locateItem("nodeId" in selection
-    ? { key: JSON.stringify(["node", selection.canvasPath, selection.nodeId]), path: selection.canvasPath, name: selection.label, type: "node", nodeId: selection.nodeId }
+    ? { key: JSON.stringify(["node", selection.treePath ?? selection.canvasPath, selection.nodeId]), path: selection.canvasPath, treePath: selection.treePath, name: selection.label, type: "node", nodeId: selection.nodeId }
     : { key: JSON.stringify(["file", selection.filePath]), path: selection.filePath, name: selection.label, type: "file" });
 }
 
@@ -707,7 +727,7 @@ async function readDirectory(currentDirectory: string, path: string, signal: Abo
   const version = treeVersion.value;
   const files = useWorkspaceFiles(currentDirectory);
   signal.throwIfAborted();
-  const { entries } = await files.list(path, signal);
+  const entries = (await files.list(path, signal)).entries;
   signal.throwIfAborted();
   if (version !== treeVersion.value || currentDirectory !== directory.value) return [];
   let nodeIndex: Map<string, DocumentNode[]> | undefined;
@@ -762,21 +782,21 @@ watch([searchTerm, directory, treeVersion], ([term, currentDirectory], _previous
   const timer = setTimeout(async () => {
     searching.value = true;
     const results: FileTreeItem[] = [];
-    const pending = [""];
+    const pending: { path: string }[] = [{ path: "" }];
     try {
       // ACT: 搜索按目录逐层读取完整文件名和节点名，不缓存内容；大工作区可改为服务端索引。
       for (let index = 0; index < pending.length; index++) {
         let items: FileTreeItem[];
-        try { items = await readDirectory(currentDirectory, pending[index]!, controller.signal); }
+        try { items = await readDirectory(currentDirectory, pending[index]!.path, controller.signal); }
         catch (error) {
           controller.signal.throwIfAborted();
-          if (revision === searchRevision) loadError.value = `跳过无法读取的目录“${pending[index] || "工作区"}”：${error instanceof Error ? error.message : "请检查权限"}`;
+          if (revision === searchRevision) loadError.value = `跳过无法读取的目录“${pending[index]!.path || "工作区"}”：${error instanceof Error ? error.message : "请检查权限"}`;
           continue;
         }
         if (revision !== searchRevision) return;
         for (const item of items) {
           if (`${item.displayLabel ?? ""}\n${item.name}\n${item.path}`.toLocaleLowerCase().includes(query)) results.push({ ...item, isLeaf: true });
-          if (item.type === "directory") pending.push(item.path);
+          if (item.type === "directory") pending.push(item);
           if (item.type === "canvas") {
             try {
               const nodes = await readCanvasItems(currentDirectory, item.path, controller.signal);
@@ -828,7 +848,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
     } catch (error) {
       if (version === treeVersion.value && currentDirectory === directory.value) {
         const message = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
-        loadError.value = `读取${path || "工作区"}失败：${message || (error instanceof Error ? error.message : "请重试")}。可重新展开目录或刷新重试。`;
+        loadError.value = `读取${(path) || "工作区"}失败：${message || (error instanceof Error ? error.message : "请重试")}。可重新展开目录或刷新重试。`;
       }
     } finally {
       if (version === treeVersion.value) { pendingLoads.delete(item.key); loadingKeys.delete(item.key); }
@@ -907,6 +927,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
   }
 
   .treeContent {
+    :deep(.el-loading-mask) { pointer-events: none; background: transparent; }
     flex: 1;
     min-height: 0;
     overflow: auto;

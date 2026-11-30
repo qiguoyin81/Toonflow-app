@@ -36,12 +36,14 @@ const logoElement = ref<HTMLElement>();
 const filling = ref(false);
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 const reducedMotion = ref(motionPreference.matches);
+let drawingFallback: ReturnType<typeof setTimeout> | undefined;
+let fillingFallback: ReturnType<typeof setTimeout> | undefined;
 
 function updateMotionPreference(event: MediaQueryListEvent) {
   reducedMotion.value = event.matches;
 }
 motionPreference.addEventListener("change", updateMotionPreference);
-onBeforeUnmount(() => motionPreference.removeEventListener("change", updateMotionPreference));
+onBeforeUnmount(() => { motionPreference.removeEventListener("change", updateMotionPreference); clearTimeout(drawingFallback); clearTimeout(fillingFallback); });
 
 watch([() => props.active, reducedMotion], ([active, reducedMotion]) => {
   if (active) {
@@ -50,22 +52,29 @@ watch([() => props.active, reducedMotion], ([active, reducedMotion]) => {
       visible.value = true;
     }
     filling.value = false;
+    clearTimeout(fillingFallback);
+    clearTimeout(drawingFallback);
+    drawingFallback = setTimeout(() => { if (visible.value) { drawn.value = true; if (!props.active) { filling.value = true; fillingFallback = setTimeout(() => { if (!props.active) visible.value = false; }, 700); } } }, 1500);
   }
   if (reducedMotion) {
     drawn.value = true;
     if (!active) visible.value = false;
   } else if (!active && drawn.value && visible.value) {
     filling.value = true;
+    clearTimeout(fillingFallback);
+    fillingFallback = setTimeout(() => { if (!props.active) visible.value = false; }, 700);
   }
 }, { immediate: true });
 
 function finishDrawing(event: AnimationEvent) {
   if (event.target !== logoElement.value?.querySelector("path:last-of-type")) return;
+  clearTimeout(drawingFallback);
   drawn.value = true;
-  if (!props.active) filling.value = true;
+  if (!props.active) { filling.value = true; clearTimeout(fillingFallback); fillingFallback = setTimeout(() => { if (!props.active) visible.value = false; }, 700); }
 }
 
 function finishFilling() {
+  clearTimeout(fillingFallback);
   if (!props.active) visible.value = false;
 }
 </script>

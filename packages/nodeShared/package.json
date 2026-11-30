@@ -20,7 +20,9 @@
     "./useNodeGeneration": "./src/useNodeGeneration.ts",
     "./useModelForm": "./src/useModelForm.ts",
     "./useAudioTranscription": "./src/useAudioTranscription.ts",
-    "./groupNodeModels": "./src/groupNodeModels.ts"
+    "./groupNodeModels": "./src/groupNodeModels.ts",
+    "./videoAnalysis": "./src/videoAnalysis.ts",
+    "./sceneDetector": "./src/sceneDetector.ts"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit"

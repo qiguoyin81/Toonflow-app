@@ -27,7 +27,7 @@
         tabindex="0"
         @pointerdown.stop="startInteraction($event, handle.edge)"
         @keydown="resizeWithKeyboard($event, handle.edge)" />
-      <agent v-model="visible">
+      <agent ref="agentView" v-model="visible">
         <template #menuActions>
           <el-button
             text
@@ -45,10 +45,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
+import { useWorkspaceStore, type BoardPromptTask } from "@/stores/workspace";
 import agent from "@/components/agent/index.vue";
 
+const workspace = useWorkspaceStore();
 const visible = defineModel<boolean>({ default: false });
 const emit = defineEmits<{ resize: [width: number] }>();
 const docked = ref(false);
@@ -179,6 +181,16 @@ function resizeViewport() {
   viewport.height = window.innerHeight;
 }
 
+const agentView = ref<InstanceType<typeof agent>>();
+async function runBoardPrompt(task: BoardPromptTask) {
+  if (!agentView.value) throw new Error("Agent 窗口尚未就绪");
+  right.value = 15;
+  bottom.value = 15;
+  visible.value = true;
+  await agentView.value.runBoardPrompt(task);
+}
+onMounted(() => { workspace.runBoardPrompt = runBoardPrompt; });
+onBeforeUnmount(() => { if (workspace.runBoardPrompt === runBoardPrompt) workspace.runBoardPrompt = null; });
 watch([visible, docked], () => stopInteraction());
 watch(
   () => (visible.value && docked.value ? width.value : 0),

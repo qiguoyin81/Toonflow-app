@@ -41,6 +41,12 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   const cancelling = ref(false);
   const generating = computed(() => status.value === "running");
   const pendingRecovery = computed(() => !generating.value && needsRecovery());
+  const recoveryNotice = computed(() => {
+    const task = savedData.value.mediaTask;
+    return task?.state === "interrupted" && task.resumable === false
+      ? "旧任务结果待核查，缺少可恢复的任务凭据。刷新不会重新生成；请先核对原服务器任务，确认后可点击“放弃任务”，再由当前可用服务器生成。"
+      : "";
+  });
   const getStatus = () => ({ status: status.value, outputs: outputs.value, ...(error.value ? { error: error.value } : {}),
     ...(savedData.value.mediaTask ? { task: { taskId: savedData.value.mediaTask.taskId, state: savedData.value.mediaTask.state, resumable: savedData.value.mediaTask.resumable } } : {}) });
 
@@ -232,7 +238,12 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     const task = savedData.value.mediaTask;
     if (!path || !options || !task || generating.value || !needsRecovery() || attemptedTaskId === task.taskId) return;
     attemptedTaskId = task.taskId;
-    void resume().catch(error => { if (!lifetime.signal.aborted) showNodeError(error, "生成任务恢复失败"); });
+    if (recoveryNotice.value) {
+      status.value = "failed";
+      error.value = recoveryNotice.value;
+      return;
+    }
+    void resume().catch(error => { if (!lifetime.signal.aborted && !recoveryNotice.value) showNodeError(error, "生成任务恢复失败"); });
   }, { immediate: true, flush: "post" });
   watch(outputs, () => {
     // 保留用户替换或编辑的输出；未决任务仍须复查完成或明确放弃，不能借此重新提交。
@@ -240,5 +251,5 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   }, { deep: true, flush: "sync" });
   onScopeDispose(() => lifetime.abort());
 
-  return { generating, pendingRecovery, cancelling, run, generate, resume, cancel: cancelGeneration };
+  return { generating, pendingRecovery, recoveryNotice, cancelling, run, generate, resume, cancel: cancelGeneration };
 }

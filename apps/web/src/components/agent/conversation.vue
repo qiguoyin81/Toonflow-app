@@ -74,7 +74,7 @@ import { writeClipboardText } from "@/lib/clipboard";
 import { showNotification } from "@/lib/notification";
 import anonymousData from "@/lib/anonymousData";
 import { modelChoices, refreshModelChoices } from "@/stores/settings";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useWorkspaceStore, type BoardPromptTask } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentMessage } from "./types";
 import type { AgentEvent, AgentQueue, AgentQueuedMessage } from "@toonflow/server/agent/types";
 import { createConversationStream, createReplyStream, readAgentEvents } from "./replyStream";
@@ -204,7 +204,13 @@ function receiveEvent(event: AgentEvent) {
   }
 }
 
-defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value });
+async function runBoardPrompt(task: BoardPromptTask) {
+  task.signal.throwIfAborted();
+  if (directory !== task.directory || busy.value || remoteRunning.value || !input.value) throw new Error("Agent 会话未就绪");
+  selectedModel.value = task.model;
+  await sendMessage(undefined, task);
+}
+defineExpose({ runBoardPrompt, receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value });
 
 function submitMessage(mode?: "steer" | "followUp") {
   if (busy.value || remoteRunning.value) return sendQueuedMessage(mode ?? "followUp");
@@ -470,11 +476,11 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   }
 }
 
-async function sendMessage(source?: AgentMessage) {
+async function sendMessage(source?: AgentMessage, task?: BoardPromptTask) {
   const instance = input.value;
-  const draft = instance?.getDraft();
+  const draft = task ? undefined : instance?.getDraft();
   const editing = source && editingId.value === source.id;
-  const prompt = (source && !editing ? source.content : (draft?.prompt ?? "")).trim();
+  const prompt = (task?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
   const attachments = reactive((source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
   const mentionedIds = source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
     : draft?.mentionedIds ?? [];
@@ -485,17 +491,19 @@ async function sendMessage(source?: AgentMessage) {
   const resendIndex = source ? messages.value.findIndex(item => item.id === source.id) : -1;
   if (source && (source.role !== "user" || resendIndex < 0)) return;
   const resendFrom = source ? source.entryId ?? messages.value.slice(resendIndex + 1).find(item => item.role === "user" && item.entryId)?.entryId : undefined;
-  if (locked.value || !instance || (!prompt && !attachments.length)) return;
+  if ((!task && locked.value) || !instance || (!prompt && !attachments.length)) return;
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
-  if (!model) return ElMessage.warning("请先选择模型");
+  if (!task && !model) return ElMessage.warning("请先选择模型");
 
   const requestController = new AbortController();
-  const requestRunId = crypto.randomUUID();
+  const requestRunId = task?.runId ?? crypto.randomUUID();
+  const cancelTask = () => requestController.abort(task?.signal.reason);
+  task?.signal.addEventListener("abort", cancelTask, { once: true });
   const wasRemoteRunning = remoteRunning.value;
   const initialSessionRunId = lastSessionRunId;
   const isSuperseded = () => lastSessionRunId !== initialSessionRunId && lastSessionRunId !== requestRunId;
-  const canvasContext = createCanvasContext?.();
+  const canvasContext = task ? undefined : createCanvasContext?.();
   controller = requestController;
   if (!remoteRunning.value) runId = requestRunId;
   connected = false;
@@ -523,18 +531,18 @@ async function sendMessage(source?: AgentMessage) {
   });
   const finishStats = anonymousData.startAgent();
   try {
-    if (!source) await instance.clearDraft();
+    if (!source && !task) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
     await refreshModelChoices(true, requestController.signal);
     const currentModel = selectedModelChoice.value;
-    if (!currentModel) throw new Error("请先选择模型");
+    if (!currentModel || (task && selectedModel.value !== task.model)) throw new Error("请先选择模型");
     if (!isSuperseded()) remoteRunning.value = true;
     pendingRunIds.add(requestRunId);
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-toonflow-workspace": "1" },
-      body: JSON.stringify({ prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: currentModel.providerId, modelId: currentModel.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom, canvas: canvasContext ? { id: canvasContext.id, tools: canvasContext.tools } : undefined }),
+      body: JSON.stringify({ prompt, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: currentModel.providerId, modelId: task && currentModel.providerId === "multiTenant" ? currentModel.routeId ?? currentModel.modelId : currentModel.modelId, boardPromptGuide: task?.guide, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom, canvas: canvasContext ? { id: canvasContext.id, tools: canvasContext.tools } : undefined }),
       signal: requestController.signal,
     });
     connected = response.ok;
@@ -677,7 +685,9 @@ async function sendMessage(source?: AgentMessage) {
       if (!messages.value.includes(reply)) { userMessage.error = message; ElMessage.error(message); }
     }
     else stream.receive({ type: "error", message });
+    if (task) throw new Error(message);
   } finally {
+    task?.signal.removeEventListener("abort", cancelTask);
     unlistenStop();
     // ACT: Bun 的流断开事件可能不触发；主动结束仍在等待的提问，不依赖断开通知。
     for (const callId of pendingQuestions.values()) {

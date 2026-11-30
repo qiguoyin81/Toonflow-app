@@ -13,11 +13,24 @@ import { readDocument } from "@/utils/documents";
 import { getConfiguredProviders, getModelLimits, getModelReasoning, getProviderBaseUrl, providerSchema } from "@/utils/ai/provider";
 import { modelGateway, requireDirectModelAccess } from "@/utils/multiTenant/gateway";
 import { createBillingUsageTracker } from "@/utils/ai/billingUsage";
+import { getChatgptAccessToken } from "@/utils/chatgpt/auth";
+import { listChatgptModels } from "@/utils/chatgpt/models";
+import { prepareChatgptPayload } from "@/utils/chatgpt/requests";
 
 export { fetchProviderModels } from "@/utils/ai/models";
 export { accountProviderSchema, getAccountProvider, getAccountToken, getConfiguredProviders, getModelLimits, getModelReasoning, providerSchema, reasoningEffortsSchema } from "@/utils/ai/provider";
 
 export async function getConfiguredModel(providerId: string, modelId: string) {
+  if (providerId === "toonflowChatgpt") {
+    requireDirectModelAccess();
+    const models = await listChatgptModels();
+    const selected = models.find(item => item.id === modelId);
+    if (!selected) throw Object.assign(new Error("ChatGPT 模型不可用，请刷新模型列表"), { status: 400 });
+    const provider = providerSchema.parse({ apiUrl: "https://api.openai.com/v1", apiKey: await getChatgptAccessToken(), protocol: "openai-responses", models });
+    const limits = getModelLimits(providerId, selected);
+    return { provider, model: { ...selected, ...getModelReasoning(providerId, selected, provider.protocol), contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens },
+      baseUrl: "https://api.openai.com/v1", execution: undefined, route: undefined, revision: undefined, publicProviderId: providerId, publicModelId: modelId, chatgpt: true };
+  }
   const execution = modelGateway.enabled() ? await modelGateway.resolve("text", providerId, modelId) : undefined;
   const resolved = execution?.upstream;
   const parsed = providerSchema.safeParse(resolved?.provider ?? getConfiguredProviders().find(item => item?.id === providerId));
@@ -34,7 +47,7 @@ export async function getConfiguredModel(providerId: string, modelId: string) {
   return {
     provider,
     model: { ...model, label: execution?.route.label ?? model.label, ...getModelReasoning(upstreamProviderId, model, provider.protocol), contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens },
-    baseUrl, execution, route: execution?.route, revision: execution?.revision, publicProviderId: providerId, publicModelId: modelId,
+    baseUrl, execution, route: execution?.route, revision: execution?.revision, publicProviderId: providerId, publicModelId: modelId, chatgpt: false,
   };
 }
 
@@ -175,7 +188,7 @@ export function streamAi(
     signal,
     ...(configured.route ? { maxTokens: configuredModel.maxOutputTokens } : {}),
     // 此入口没有 AgentSession，仅重试尚未交付响应的请求，已输出的流不能直接拼接重放。
-    maxRetries: configured.route ? 0 : 3,
+    maxRetries: configured.route || configured.chatgpt ? 0 : 3,
     fetch: Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       if (!configured.execution) requireDirectModelAccess();
       return files.fetch(input, init);
@@ -195,13 +208,13 @@ export function streamAi(
           ] }
           : message) };
       }
-      await files.prepare(body);
+      if (!configured.chatgpt) await files.prepare(body);
       const imageBytes = getRequestFiles(body).filter(file => file.mimeType.toLowerCase().startsWith("image/")).reduce((sum, file) => sum + file.inlineBytes, 0);
       if (imageBytes > (provider.maxRequestImageBytes ?? 20 * 1024 * 1024)
         || Buffer.byteLength(JSON.stringify(body), "utf8") > (provider.maxRequestBytes ?? 32 * 1024 * 1024)) {
         throw new Error("模型请求超过附件或请求体字节预算，请减少附件或上下文后重试");
       }
-      return body;
+      return configured.chatgpt ? prepareChatgptPayload(body) : body;
     },
   });
   return Object.assign(stream, {

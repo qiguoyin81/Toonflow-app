@@ -1,7 +1,11 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, shallowRef } from "vue";
 import axios from "axios";
 import type { AgentAttachment } from "@/components/agent/types";
+
+export type BoardPromptTask = {
+  directory: string; prompt: string; model: string; runId: string; guide: "base" | "ref"; signal: AbortSignal;
+};
 
 export type Project = {
   directory: string;
@@ -15,6 +19,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const projectLoading = ref(false);
   const projectLoadingDrawn = ref(false);
   const projectLoadingVisible = ref(false);
+  const runBoardPrompt = shallowRef<((task: BoardPromptTask) => Promise<void>) | null>(null);
   const pendingAgentMessage = ref<{ directory: string; prompt: string; attachments?: AgentAttachment[]; model: string; reasoningEffort: string } | null>(null);
 
   async function addProject(path: string, name?: string, signal?: AbortSignal, previousDirectory = path) {
@@ -51,7 +56,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (project.value?.directory === path) project.value = null;
   }
 
-  return { project, projectList, projectLoading, projectLoadingDrawn, projectLoadingVisible, pendingAgentMessage, addProject, openProject, renameProject, removeProject };
+  return { project, projectList, projectLoading, projectLoadingDrawn, projectLoadingVisible, runBoardPrompt, pendingAgentMessage, addProject, openProject, renameProject, removeProject };
 }, {
   persist: {
     key: "toonflow.projectList",

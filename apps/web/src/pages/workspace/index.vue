@@ -25,6 +25,7 @@
         :fileAction="performFileAction"
         :saveNode="saveDocumentNode" />
     </keep-alive>
+    <seriesPanel :active="activePanel === 'series'" v-show="activePanel === 'series'" :key="workspaceStore.project?.directory" />
     <workspaceMenu class="workspaceMenu" @openSettings="settingsVisible = true" />
     <div class="workspaceTools">
       <el-segmented :modelValue="activePanel" class="panelSwitcher" :options="panelOptions" size="small" aria-label="切换面板" @change="switchPanel">
@@ -146,10 +147,11 @@ import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
+import seriesPanel from "./panels/series/index.vue";
 
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
-const activePanel = ref<"canvas" | "document">("canvas");
+const activePanel = ref<"canvas" | "document" | "series">("canvas");
 const selectedTool = ref<"move" | "hand">("move");
 const sideButtonEvents = ["mousedown", "mouseup", "auxclick"] as const;
 // 鼠标侧键会直接触发原生历史导航，需在 DOM 事件阶段拦截，避免生成中的工作区被误关闭。
@@ -168,6 +170,7 @@ useProviderBalances();
 const panelOptions = [
   { label: "画布", value: "canvas", icon: IconVector },
   { label: "文档", value: "document", icon: IconFileText },
+  { label: "剧集", value: "series", icon: IconFileText },
 ];
 const agentVisible = ref(true);
 const agentWidth = ref(0);
@@ -195,8 +198,10 @@ function showContact(type: "community" | "business") {
   contactVisible.value = true;
 }
 const canvasPanelRef = ref<InstanceType<typeof canvasPanel>>();
-watch(() => canvasPanelRef.value?.canvasListReady, ready => {
-  workspaceStore.projectLoading = !ready;
+let initializedCanvasHost: InstanceType<typeof canvasPanel> | undefined;
+watch([canvasPanelRef, () => canvasPanelRef.value?.canvasListReady, activePanel], ([host, ready, panel]) => {
+  if (ready) initializedCanvasHost = host;
+  workspaceStore.projectLoading = !ready && (panel !== "series" || !host || host !== initializedCanvasHost);
 }, { immediate: true });
 onScopeDispose(() => { workspaceStore.projectLoading = false; });
 const documentPanelCache = shallowRef<{ directory: string; instance: InstanceType<typeof documentPanel> }>();
@@ -211,8 +216,26 @@ function setDocumentPanel(value: Element | ComponentPublicInstance | null) {
   if (value && directory) documentPanelCache.value = { directory, instance: value as InstanceType<typeof documentPanel> };
 }
 provide("canvas", () => canvasPanelRef.value?.getCanvasContext());
+provide("seriesCanvas", () => canvasPanelRef.value?.getSeriesCanvasContext());
+provide("seriesCanvasAt", (directory: string, canvasPath: string) => {
+  if (!canvasPanelRef.value) throw new Error("画布尚未就绪，请稍后重试");
+  return canvasPanelRef.value.openSeriesCanvas(directory, canvasPath);
+});
+provide("workspaceDirectory", () => {
+  const directory = workspaceStore.project?.directory;
+  if (!directory) throw new Error("请先选择工作目录");
+  return directory;
+});
 provide("mentionCanvas", () => canvasPanelRef.value?.mentionSource);
 provide("activateCanvasPanel", () => switchPanel("canvas"));
+provide("openDocumentCanvas", async (directory: string, path: string) => {
+  const host = canvasPanelRef.value;
+  if (!host || workspaceStore.project?.directory !== directory) throw new Error("画布尚未就绪");
+  await documentPanelRef.value?.flushSave();
+  if (canvasPanelRef.value !== host || workspaceStore.project?.directory !== directory) throw new Error("工作区已切换");
+  await host.activateCanvas(path);
+  if (canvasPanelRef.value === host && workspaceStore.project?.directory === directory) await switchPanel("canvas");
+});
 provide("performWorkspaceFileAction", (directory: string, action: "copy" | "rename" | "move" | "delete", path: string, target?: string, entryType: "canvas" | "directory" = "canvas") =>
   documentPanelRef.value ? documentPanelRef.value.performFileAction(directory, action, path, target, entryType) : performFileAction(directory, action, path, target));
 
@@ -303,7 +326,7 @@ onBeforeRouteLeave(async () => {
 });
 
 async function switchPanel(value: string | number | boolean) {
-  if (value !== "canvas" && value !== "document") return false;
+  if (value !== "canvas" && value !== "document" && value !== "series") return false;
   try {
     if (activePanel.value === "document") await documentPanelRef.value?.flushSave();
     const changed = activePanel.value !== value;

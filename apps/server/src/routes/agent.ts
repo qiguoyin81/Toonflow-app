@@ -11,6 +11,7 @@ import { getAgentModelConfiguration } from "@/agent/runtime/model";
 const inputSchema = z.object({
   prompt: z.string().trim(), directory: z.string().min(1),
   runId: z.uuid().optional(),
+  boardPromptGuide: z.enum(["base", "ref"]).optional(),
   expectedRunId: z.uuid().optional(),
   attachments: u.agent.agentAttachmentsSchema.optional(),
   mentions: u.agent.agentMentionsSchema.optional(),
@@ -34,6 +35,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   const { directory, canvas, runId = crypto.randomUUID(), ...options } = req.body as z.infer<typeof inputSchema>;
+  if (options.providerId === "toonflowChatgpt") u.chatgpt.assertChatgptRequest(req);
   if (options.streamingBehavior && !options.expectedRunId) {
     throw Object.assign(new Error("排队或引导需要指定当前任务标识，请刷新对话后重试"), { status: 400 });
   }

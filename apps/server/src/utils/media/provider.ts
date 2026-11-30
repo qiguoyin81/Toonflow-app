@@ -287,14 +287,14 @@ function parseProvider(source: string, accountLanguage = false) {
   const rules = providerRulesSchema.safeParse(value("rules") ?? []);
   if (!rules.success) invalid("供应商 rules 必须为表单配置对象数组");
   return { object, value, modelProperty: entries.get("models"), id: id as string, label, icon, version: version?.trim(), readme, modelsUrl: modelsUrl as string | undefined, rules: rules.data, models: models.data,
-    supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance") };
+    supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance"), supportsModelDiscovery: entries.has("getModels") };
 }
 
 function metadata(fileName: string, source: string) {
-  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsPrice, supportsBalance } = parseProvider(source);
+  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsPrice, supportsBalance, supportsModelDiscovery } = parseProvider(source);
   if (fileName !== `${id}.ts`) invalid("供应商 ID 与文件名不一致");
   return { fileName, id, label, icon, version, readme, modelsUrl, rules, models,
-    supportsPrice, supportsBalance, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
+    supportsPrice, supportsBalance, supportsModelDiscovery, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
 }
 
 export function validateMediaProviderSource(source: string) {
@@ -458,7 +458,7 @@ export async function installAccountProvider(sources: ProviderSources, token: st
   } finally { release(); }
 }
 
-export async function saveMediaProvider(fileName: string, content: string | z.infer<typeof mediaModelsSchema>, revision: string, expectedApiKey?: string) {
+export async function saveMediaProvider(fileName: string, content: string | z.infer<typeof mediaModelsSchema>, revision: string, expectedApiKey?: string, expectedConfig?: string) {
   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
   if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理，请在账号页刷新");
   const path = await directory();
@@ -470,6 +470,7 @@ export async function saveMediaProvider(fileName: string, content: string | z.in
     const source = typeof content === "string" ? content : replaceMediaProviderModels(current.source, content);
     const result = metadata(fileName, source);
     if (expectedApiKey !== undefined && getMediaProviderApiKey(result.id) !== expectedApiKey) invalid("供应商配置已变更，请重试", 409);
+    if (expectedConfig !== undefined && JSON.stringify(conf.get(`settings.mediaProviderConfigs.${result.id}`) ?? {}) !== expectedConfig) invalid("供应商配置已变更，请重试", 409);
     await writeWorkspaceFile(join(path, fileName), source);
     return result;
   } finally { release(); }
@@ -485,6 +486,18 @@ export async function refreshMediaProviderModels(fileName: string, revision: str
   if (fileName.toLowerCase() === "toonflow.ts") invalid("Toonflow 供应商由账号与余额管理，请在账号页刷新");
   const provider = await getMediaProvider(fileName.slice(0, -3));
   if (revision !== provider.revision) invalid("供应商文件已被修改，请刷新页面后再获取", 409);
+  if (provider.supportsModelDiscovery) {
+    const config = conf.get(`settings.mediaProviderConfigs.${provider.id}`) as Record<string, unknown> | undefined;
+    const snapshot = JSON.stringify(config ?? {});
+    const runtime = await loadMediaProviderSource(provider.source, config ?? {}, AbortSignal.timeout(30000));
+    if (typeof runtime.getModels !== "function") invalid("供应商未实现模型发现");
+    let discovered: unknown;
+    try { discovered = await runtime.getModels.call(runtime); }
+    catch (error) { throw new Error(mediaErrorMessage(error, runtime.config) || "获取模型失败"); }
+    const models = mediaModelsSchema.parse(discovered);
+    if (!models.length) invalid("未发现可用工作流，保留原有模型列表");
+    return saveMediaProvider(fileName, models, provider.revision, undefined, snapshot);
+  }
   if (!provider.modelsUrl) invalid("供应商未配置 modelsUrl");
   const apiKey = getMediaProviderApiKey(provider.id);
   const modelsUrl = new URL(provider.modelsUrl);

@@ -5,7 +5,7 @@ import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { MediaGenerationRequest, MediaModel } from "@toonflow/tools-scaffold/runtime";
 import type { NodeOutput } from "./values";
 import { readNodeModels, subscribeNodeModels } from "./modelCatalog";
-export { invalidateNodeModels, readNodeModels, subscribeNodeModels } from "./modelCatalog";
+export { chatgptModelCatalogMessage, invalidateNodeModels, readNodeModels, subscribeNodeModels } from "./modelCatalog";
 
 export type NodeAiModel = {
   providerId: string;
@@ -89,6 +89,7 @@ export type NodeAiResult = {
   reasoning?: string;
 };
 export type NodeAiEvent = { type: "text" | "reasoning"; delta: string }
+  | { type: "usage"; input: number; output: number }
   | { type: "toolStart"; id: string; name: string; args: unknown }
   | { type: "toolEnd"; id: string; name: string; result: unknown; isError: boolean };
 export type NodeAiTool = {
@@ -252,6 +253,8 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
         if (message?.role !== "assistant" || !Array.isArray(message.content)) throw new Error("AI 返回的消息不完整，请确认 Toonflow 服务端已更新后重试。");
         if (message.stopReason === "deferred" || message.stopReason === "pending") throw new Error("AI 返回的任务尚未完成，本次生成未能正常结束。");
         if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(message.errorMessage || "AI 请求失败");
+        const reported = event.message as AssistantMessage & { usageKnown?: boolean };
+        if (reported.usageKnown !== false && Number.isFinite(reported.usage?.input) && Number.isFinite(reported.usage?.output) && (reported.usage.input > 0 || reported.usage.output > 0)) onEvent?.({ type: "usage", input: reported.usage.input, output: reported.usage.output });
         // ACT: 增量直接通知 UI；SDK 只消费完整单轮消息，避免每个 token 传输全量快照。
         stream.push({ type: "start", partial: { ...message, content: [], stopReason: "pending" } });
         stream.push({ type: "done", reason: message.stopReason, message });
@@ -445,14 +448,15 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     }).then(readResult);
   }
 
-  async function generate(input: NodeAiRequest): Promise<NodeAiResult> {
+  async function generate(input: NodeAiRequest, snapshot?: NodeAiModel): Promise<NodeAiResult> {
     const signal = requestSignal(input.signal);
     const callSignal = input.tools?.length ? AbortSignal.any([signal, AbortSignal.timeout(600000)]) : signal;
     const { providerId, modelId, prompt, systemPrompt, onEvent } = input;
     if (!prompt.trim()) throw new Error("请输入提示词");
     const definitions = input.tools ?? [];
     if (new Set(definitions.map(tool => tool.name)).size !== definitions.length) throw new Error("工具名称不能重复");
-    const selected = findNodeModel(await getModels(callSignal, providerId === "multiTenant"), { providerId, modelId });
+    const selected = snapshot && providerId !== "multiTenant" && findNodeModel([snapshot], { providerId, modelId })
+      || findNodeModel(await getModels(callSignal, providerId === "multiTenant"), { providerId, modelId });
     if (!selected) throw new Error("所选模型不存在，请重新选择");
     const model: Model<NodeAiModel["protocol"]> = {
       id: selected.modelId, name: selected.label, provider: selected.providerId, api: selected.protocol, baseUrl: "",

@@ -71,7 +71,7 @@
         :availableNodes="availableNodes"
         @create="createEmptyNode" />
       <canvasViewportHint v-if="active && !settingsVisible && project?.directory && canvasReady" :key="canvasId" />
-      <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave">
+      <canvasMenu ref="canvasMenuRef" v-model:canvasId="canvasId" :directory="project?.directory" :initialCanvasId="initialCanvasId" :activateCanvas="activateCanvas" :flushSave="flushCanvases ?? flushCanvasSave" :onCanvasLoaded="rememberCanvasState">
         <assetLibrary v-if="currentUser?.role !== 'user'" ref="assetLibraryRef" v-model="assetsVisible" :directory="project?.directory" />
       </canvasMenu>
       <canvasControls
@@ -134,7 +134,7 @@
 import { t, translate } from "@toonflow/i18n/vue";
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, onScopeDispose, provide, ref, shallowReactive, shallowRef, watch } from "vue";
 import axios from "axios";
-import { debounce } from "lodash-es";
+import { cloneDeep, debounce, isEqual } from "lodash-es";
 import { ElMessage } from "element-plus";
 import { actualPlatform, isMobile } from "@/lib/platform";
 import { storeToRefs } from "pinia";
@@ -427,7 +427,7 @@ provide("nodePersistence", () => {
     },
   };
 });
-defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+defineExpose({ canvasId, canvasReady, getCanvasContext, unlinkSeriesNodes, overviewNodeTypes, syncSeriesAssetNodes, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   getCanvases: (signal?: AbortSignal) => {
     if (!canvasMenuRef.value) throw new Error("画布菜单尚未就绪");
@@ -440,6 +440,55 @@ defineExpose({ canvasId, canvasReady, getCanvasContext, addNodeAtPointer, readDo
   get canvasListReady() { return canvasMenuRef.value?.initialized ?? false; },
   get saveBusy() { return savePaused; }, get loadError() { return canvasMenuRef.value?.loadError ?? ""; },
 });
+
+function overviewNodeTypes() {
+  return new Map(flow.getNodes.value.map(node => [node.id, node.type]));
+}
+
+async function syncSeriesAssetNodes(nodes: Node[]) {
+  for (const next of nodes) {
+    const current = flow.findNode(next.id);
+    if (current && current.type !== next.type) throw new Error("总资产画布中的关联节点类型不符");
+  }
+  for (const next of nodes) {
+    const current = flow.findNode(next.id);
+    if (!current) { flow.addNodes(next); continue; }
+    if (current.position.x !== next.position.x || current.position.y !== next.position.y) current.position = next.position;
+    if (next.type === "canvasGroup") {
+      const size = next.style as { width: string; height: string };
+      const style = typeof current.style === "object" ? current.style : undefined;
+      if (style?.width !== size.width || style?.height !== size.height) current.style = { ...style, ...size };
+      continue;
+    }
+    if (current.parentNode !== next.parentNode) current.parentNode = next.parentNode;
+  }
+  await nextTick();
+}
+
+async function unlinkSeriesNodes(directory: string, canvasPath: string, ids: string[], allowedTypes: readonly string[], checkOwnership: () => void) {
+  function checkCanvas() {
+    checkDocumentDirectory(directory);
+    if (canvasId.value !== canvasPath || !canvasReady.value) throw new Error("画布已切换，请重新同步");
+  }
+  checkCanvas();
+  const nodes = ids.flatMap(id => {
+    const node = flow.findNode(id);
+    if (!node?.type || !allowedTypes.includes(node.type) || node.deletable === false
+      || flow.getNodes.value.some(child => child.parentNode === id)
+      || flow.getConnectedEdges(id).some(edge => edge.deletable === false)) return [];
+    return [node];
+  });
+  for (const node of nodes) await useNodeEvent(node.id, flow).emit("save", "reload");
+  checkCanvas();
+  checkOwnership();
+  if (nodes.some(node => flow.findNode(node.id) !== node)) throw new Error("关联节点已变更，请重新同步");
+  // Detach the nodes and their edges while retaining media files.
+  if (nodes.length) flow.removeNodes(nodes.map(node => node.id), true);
+  await nextTick();
+  checkCanvas();
+  await flushCanvasSave();
+  return ids.filter(id => !flow.findNode(id));
+}
 
 async function prepareCanvasDelete() {
   const directory = project.value?.directory;
@@ -696,13 +745,35 @@ let savePaused = false;
 let saveCancelled = false;
 let changedWhilePaused = false;
 let saveRevision = 0;
+type CanvasState = Pick<ReturnType<typeof toObject>, "nodes" | "edges" | "viewport">;
+let savedCanvas: CanvasState | undefined;
+function comparableCanvas({ nodes, edges, viewport }: CanvasState): CanvasState {
+  return {
+    nodes,
+    edges: edges.map(edge => {
+      const { interactionWidth, sourceX, sourceY, targetX, targetY, ...stored } = edge as Edge & Partial<Pick<GraphEdge, "sourceX" | "sourceY" | "targetX" | "targetY">>;
+      return stored;
+    }),
+    viewport,
+  };
+}
+function rememberCanvasState(state: CanvasState) {
+  savedCanvas = cloneDeep(comparableCanvas(state));
+  canvasDirty.value = false;
+}
 const saveCanvas = debounce((directory: string, fileName: string) => {
-  const flow = toObject();
+  const { nodes, edges, viewport } = toObject();
+  const state = { nodes, edges, viewport };
+  const comparable = comparableCanvas(state);
   const revision = saveRevision;
   // ACT: 同页保存按顺序完成，防止慢请求覆盖后续修改；不处理多个客户端的并发编辑。
   saving = saving.then(async () => {
     try {
-      await useWorkspaceFiles(directory).writeJson(fileName, { toonflowCanvas: true, nodes: flow.nodes, edges: flow.edges, viewport: flow.viewport });
+      // Vue Flow measures edge endpoints when the canvas mounts. Save only when persisted content changes.
+      if (!isEqual(comparable, savedCanvas)) {
+        await useWorkspaceFiles(directory).writeJson(fileName, { toonflowCanvas: true, ...state });
+        if (project.value?.directory === directory && canvasId.value === fileName) savedCanvas = comparable;
+      }
       saveError = undefined;
       canvasSaveError.value = "";
       if (revision === saveRevision) canvasDirty.value = false;
@@ -721,7 +792,7 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
 }, 500);
 
 function scheduleCanvasSave() {
-  if (saveCancelled) return;
+  if (saveCancelled || !canvasId.value) return;
   canvasDirty.value = true;
   saveRevision++;
   if (savePaused) {

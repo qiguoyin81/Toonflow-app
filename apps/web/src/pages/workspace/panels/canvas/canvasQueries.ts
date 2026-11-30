@@ -11,6 +11,12 @@ const pageBytes = 52 * 1024;
 const scanLimit = 2000;
 const readNames = new Set(["getCanvas", "findCanvasNodes", "getCanvasNodes", "getCanvasEdges", "getNodeTools"]);
 
+export class CanvasNodeNotFoundError extends Error {
+  constructor(nodeId: string) {
+    super(`节点不存在：${nodeId}`);
+  }
+}
+
 export function isCanvasRead(name: string) {
   return readNames.has(name);
 }
@@ -147,7 +153,7 @@ export function createCanvasQueries(source: {
   const sessionId = crypto.randomUUID();
   function findNode(id: string) {
     const node = source.findNode(id);
-    if (!node) throw new Error(`节点不存在：${id}`);
+    if (!node) throw new CanvasNodeNotFoundError(id);
     return node;
   }
 
@@ -156,7 +162,9 @@ export function createCanvasQueries(source: {
     const name = request.name as "getCanvas" | "findCanvasNodes" | "getCanvasNodes" | "getCanvasEdges" | "getNodeTools";
     const args = canvasSchemas[name].parse(request.args);
     if (args.canvasId !== undefined && args.canvasId !== canvasId) throw new Error("目标画布已切换，请重新查询画布");
-    const { cursor, ...filters } = args;
+    const { cursor: suppliedCursor, ...filters } = args;
+    // ACT: 模型有时用字符串 0 或 null 表示第一页；真实续页游标始终是 JSON 数组。
+    const cursor = suppliedCursor === "0" || suppliedCursor === "null" ? undefined : suppliedCursor;
     const metadata = name === "getCanvas" ? {
       canvases: (args as { include?: string[] }).include?.includes("canvases") ? await source.canvases(signal) : [],
       types: (args as { include?: string[] }).include?.includes("nodeTypes") ? source.nodeTypes() : [],
@@ -169,9 +177,9 @@ export function createCanvasQueries(source: {
     let offset = 0;
     if (cursor) {
       let page: unknown;
-      try { page = JSON.parse(cursor); } catch { throw new Error("分页游标无效，请重新查询"); }
+      try { page = JSON.parse(cursor); } catch { throw new Error("分页游标无效；首次查询请省略 cursor，后续只使用上次返回的 nextCursor"); }
       if (!Array.isArray(page) || page.length !== 6 || page[0] !== sessionId || page[1] !== canvasId || page[2] !== revision || page[3] !== key || !Number.isSafeInteger(page[4]) || page[4] < 0 || page[5] !== name) {
-        throw new Error("画布结构或查询参数已变化，分页游标失效，请重新查询");
+        throw new Error("分页游标无效或已失效；请省略 cursor 重新查询，不要填写 0、null 或自行生成游标");
       }
       offset = page[4];
     }

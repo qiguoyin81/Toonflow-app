@@ -39,6 +39,7 @@ export function createA2aRouter() {
             if (request.task && !current) throw new Error("任务上下文已释放，请创建新任务");
             if (!current) {
               const settings = getA2aSettings();
+              if (settings.providerId === "toonflowChatgpt") throw new Error("ChatGPT 套餐不能用于远程 A2A 服务");
               const cwd = await resolveA2aWorkspace();
               // 保存时已规范化目录；不允许运行前把该目录替换成指向其他位置的链接。
               if (cwd !== settings.directory) throw new Error("A2A 工作目录已变化，请在设置中重新授权");

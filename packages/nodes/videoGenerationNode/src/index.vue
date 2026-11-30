@@ -43,6 +43,7 @@
     </div>
     <template #bottom>
       <el-card class="promptCard" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
+        <el-alert v-if="recoveryNotice" :title="recoveryNotice" type="warning" :closable="false" showIcon />
         <referenceItem
           v-if="refList.length"
           v-model="refList"
@@ -107,7 +108,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
-import { ElButton, ElCard, ElSelect, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
+import { ElAlert, ElButton, ElCard, ElSelect, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
 import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
@@ -161,7 +162,7 @@ const actions = ref<InstanceType<typeof videoActions>>();
 const videoWidth = ref(0);
 let generationController: AbortController | undefined;
 const generationState = useNodeGeneration(outputs, () => generationController?.abort(), { ai });
-const { generating, pendingRecovery, cancelling } = generationState;
+const { generating, pendingRecovery, recoveryNotice, cancelling } = generationState;
 let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型读取失败")); });
@@ -214,7 +215,8 @@ watch([selectedModel, matchingModes, () => data.value.mode], ([choice, matches])
 watch([selectedModel, () => data.value.duration], ([choice]) => {
   if (!choice) return;
   const durations = getDurations(choice);
-  if (!durations.includes(data.value.duration!)) data.value.duration = durations[0];
+  // Explicit storyboard timings survive model refreshes; unsupported values are rejected at submission.
+  if (data.value.duration === undefined) data.value.duration = durations[0];
   const resolutions = getResolutions(choice, data.value.duration);
   if (!resolutions.includes(data.value.resolution)) data.value.resolution = resolutions[0] ?? "";
   if (!ratioOptions.includes(data.value.ratio)) data.value.ratio = "9:16";
@@ -334,6 +336,15 @@ function loadModels() {
   modelsRequest = ai.getMediaModels().then((items) => {
     if (disposed || generating.value || deleting.value) return;
     models.value = items.filter((item) => item.type === "video");
+    const group = models.value.find(item => item.providerId === "comfyGroup" && item.modelId === "minimaxH3");
+    if (group && data.value.model) {
+      let identity: unknown;
+      try { identity = JSON.parse(data.value.model); } catch { /* Preserve unrelated invalid selections. */ }
+      if (Array.isArray(identity) && identity.length === 2 && typeof identity[0] === "string" && typeof identity[1] === "string"
+        && (identity[0] === "chenyuComfy" || identity[0].startsWith("comfyServer")) && /^minimaxH3(?:[a-f0-9]+)?$/.test(identity[1])) {
+        data.value.model = getNodeModelKey(group);
+      }
+    }
     // ACT: 只给空配置选默认模型，保留暂时不可用的旧选择及其参数。
     if (!data.value.model) {
       const first = modelGroups.value[0]?.models[0];
@@ -365,6 +376,10 @@ async function startGeneration() {
   }) : data.value.prompt;
   const input = getGenerationInput(prompt);
   if (!choice || !input) throw new Error("请先选择视频模型");
+  if (choice.durationResolutionMap?.length && !getDurations(choice).includes(input.duration!)) {
+    throw new Error(`本节点为 ${input.duration} 秒，当前模型支持 ${getDurations(choice).join("、")} 秒。请调整分镜及节点时长或更换模型，不会自动拉长或截短。`);
+  }
+  if (choice.durationResolutionMap?.length && !getResolutions(choice, input.duration).includes(input.resolution ?? "")) throw new Error("当前时长不支持所选分辨率，请重新选择");
   if (!input.prompt) throw new Error("请输入生成提示词");
   if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
   for (const match of input.prompt.matchAll(/\{\{ref (\d+)\}\}/g)) {
@@ -471,7 +486,8 @@ nodeTools.register({
     if (!choice) throw new Error("请选择 getConfig 返回的有效视频模型");
     const durations = getDurations(choice);
     if (args.duration !== undefined && !durations.includes(args.duration)) throw new Error(`当前模型不支持时长 ${args.duration}，可选：${durations.join("、")}`);
-    const duration = args.duration ?? (durations.includes(data.value.duration!) ? data.value.duration : durations[0]);
+    const duration = args.duration ?? data.value.duration ?? durations[0];
+    if (durations.length && !durations.includes(duration!)) throw new Error(`当前模型不支持已有时长 ${duration}，请同时指定与分镜一致的受支持时长`);
     const resolutions = getResolutions(choice, duration);
     if (args.resolution !== undefined && !resolutions.includes(args.resolution)) throw new Error(`当前时长不支持分辨率 ${args.resolution}，可选：${resolutions.join("、")}`);
     const resolution = args.resolution ?? (resolutions.includes(data.value.resolution) ? data.value.resolution : resolutions[0] ?? "");
@@ -486,6 +502,37 @@ nodeTools.register({
     if (args.generateAudio !== undefined) data.value.generateAudio = args.generateAudio;
     data.value.other = other;
     return getConfig();
+  },
+});
+
+// 分镜工厂与此节点共享同一工作区文件；只调整时长和当前输出。
+nodeTools.register({
+  name: "syncBoardMedia",
+  description: "保留分镜的准确秒数同步到节点，双向同步工作区已有视频的引用；不自动改写时长，不支持的模型档位在生成前提示",
+  parameters: z.strictObject({
+    seconds: z.number().finite().positive(),
+    video: z.strictObject({ path: z.string().min(1), mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i) }).optional(),
+    previousPath: z.string().optional(),
+  }),
+  async execute({ seconds, video, previousPath }, { signal }) {
+    const unavailable = () => disposed || generating.value || pendingRecovery.value || deleting.value || uploading.value;
+    if (unavailable()) return { skipped: true };
+    const before = outputFile.value?.url;
+    const pushVideo = !!video && video.path !== before && (!before || before === previousPath);
+    if (pushVideo && video) {
+      const parts = video.path.replaceAll("\\", "/").split("/");
+      if (/[:\u0000-\u001f]/.test(video.path) || parts.some(part => !part || part === "." || part === ".."))
+        throw new Error("视频必须是工作区内文件");
+      const name = parts.pop();
+      const { entries } = await files.getWorkspaceFiles().list(parts.join("/"));
+      if (!entries.some(entry => entry.type === "file" && entry.name === name)) throw new Error("已采用的视频文件不存在");
+    }
+    signal?.throwIfAborted();
+    if (unavailable() || before !== outputFile.value?.url) return { skipped: true };
+    const adjustDuration = seconds !== data.value.duration;
+    if (adjustDuration) data.value.duration = seconds;
+    if (pushVideo && video) outputs.value.video = { dataType: "VIDEO", value: { url: video.path, mimeType: video.mimeType } };
+    return { changed: adjustDuration || pushVideo, output: outputFile.value ?? undefined };
   },
 });
 

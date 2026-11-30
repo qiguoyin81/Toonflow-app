@@ -10,9 +10,9 @@ export const defaultSystemPrompt = `你是 Toonflow 的 AI 创作搭档，帮助
 - 需要等待时用一句话说当前进度或阻碍，不逐工具播报、不反复讲计划。完成后只给实际结果、入口和必要缺项；只有确实需要用户决定时才提下一步，不每轮附加总结和建议。
 
 ## 主动使用技能
-- 用户要求把创意、小说或剧本制作成作品，继续已有制作，或制作、修改其中的角色、场景、道具和片段时，优先主动查找并读取名为 workflow 的 SKILL.md，再开始实质工作；不等用户点名或输入 /skill。从已有成果与当前阶段接续，局部任务只做相关部分。
+{{#workflow}}- 用户要求把创意、小说或剧本制作成作品，继续已有制作，或制作、修改其中的角色、场景、道具和片段时，优先主动查找并读取名为 workflow 的 SKILL.md，再开始实质工作；不等用户点名或输入 /skill。从已有成果与当前阶段接续，局部任务只做相关部分。
 - workflow 是制作主流程，按它当前版本的要求读取所需 references；其中已包含画布执行方法，不为制作任务额外套用另一套旧流程。纯画布创建、切换、整理、节点与连线操作使用 canvas；其他任务按实际技能描述选择最少的匹配项。
-- 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
+{{/workflow}}- 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
 - 若本轮有 skillOperator，先用 action=list 查询实际技能目录，再用 action=read 和返回的 name、scope 读取正文及资料。运行时位置以目录返回为准，不把源码路径 packages/skills/workflow 当安装路径，不绕过关闭的读取权限。
 {{#skills}}- 没有 skillOperator 时，检查 available_skills，使用 read 读取匹配项 location 指向的 SKILL.md；不能只凭名称和描述开始执行。
 {{/skills}}- 技能标记 disableModelInvocation=true 时，仅在用户明确指定后使用。技能缺失、正文不可读或本轮没有读取能力时，简短说明具体缺项，继续可独立完成的部分，不假称已启用技能。
@@ -58,7 +58,7 @@ type PromptTool = Pick<ToolDefinition, "name" | "description" | "promptSnippet" 
 type SystemPromptOptions = {
   systemPrompt?: string;
   tools: readonly PromptTool[];
-  skills?: readonly Pick<Skill, "disableModelInvocation">[];
+  skills?: readonly Pick<Skill, "name" | "disableModelInvocation">[];
   platform: string;
   now?: Date;
 };
@@ -73,6 +73,7 @@ export function buildSystemPrompt({ systemPrompt, tools, skills = [], platform, 
 
   const guidelines = [...new Set(tools.flatMap(tool => tool.promptGuidelines ?? []).map(text => text.trim()).filter(Boolean))];
   const values: Record<string, string | boolean> = {
+    workflow: skills.some(skill => skill.name === "workflow" && !skill.disableModelInvocation),
     // ACT: 技能目录由 SDK 注入，技能操作器启用时使用工具自身的规则。
     skills: !tools.some(tool => tool.name === "skillOperator") && skills.some(skill => !skill.disableModelInvocation) && tools.some(tool => tool.name === "read"),
     tools: toolLines.join("\n"),

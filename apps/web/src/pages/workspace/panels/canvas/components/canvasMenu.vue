@@ -88,6 +88,7 @@ const props = defineProps<{
   initialCanvasId?: string;
   activateCanvas?: (id: string, signal?: AbortSignal) => Promise<void>;
   flushSave: (action?: () => Promise<void>) => Promise<void>;
+  onCanvasLoaded: (canvas: NonNullable<Canvas["flow"]>) => void;
 }>();
 const workspaceStore = useWorkspaceStore();
 const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
@@ -165,7 +166,10 @@ const treeEntries = computed(() => {
 const moveFolders = computed(() => [{ path: "", label: translate("画布根目录") }, ...folders.value.map(folder => ({ path: folder.path, label: folder.path }))]);
 
 function parentPath(path: string) { return path.slice(0, path.lastIndexOf("/") + 1).replace(/\/$/, ""); }
-const filterEntry: FilterNodeMethodFunction = (query: string, entry) => !!entry.draft || String(entry.path).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+const filterEntry: FilterNodeMethodFunction = (query: string, entry) => {
+  const term = query.trim().toLocaleLowerCase();
+  return entry.draft || String(entry.path).toLocaleLowerCase().includes(term) || String(entry.name).toLocaleLowerCase().includes(term);
+};
 watch([searchQuery, treeEntries], async () => { await nextTick(); canvasTree.value?.filter(searchQuery.value); });
 watch(canvasListVisible, opened => {
   if (!opened) { treeRequest++; loadingTree.value = false; itemMenu.value?.handleClose(); cancelFolder(); }
@@ -301,8 +305,21 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
     }
     await loadDirectory("");
     // ACT: 根目录无画布时逐层查找，找到即停止；其余目录仍按需加载。
-    for (let index = 0; !canvases.value.length && index < folders.value.length; index++) {
-      await loadDirectory(folders.value[index]!.path);
+    // ACT: 每批最多并发读取 8 个目录；深层目录仍按批发现，避免一次打开大量文件请求。
+    for (let index = 0; !canvases.value.length && index < folders.value.length;) {
+      const paths = folders.value.slice(index, index + 8).map(folder => folder.path);
+      const knownPaths = new Set(folders.value.map(folder => folder.path));
+      index += paths.length;
+      const results = await Promise.allSettled(paths.map(path => loadDirectory(path)));
+      if (cancelled) return;
+      const discovered = folders.value.filter(folder => !knownPaths.has(folder.path)).sort((left, right) =>
+        paths.indexOf(parentPath(left.path)) - paths.indexOf(parentPath(right.path)) || left.path.localeCompare(right.path, "zh-CN", { numeric: true }));
+      folders.value = [...folders.value.filter(folder => knownPaths.has(folder.path)), ...discovered];
+      const first = paths.map(path => canvases.value.find(canvas => parentPath(canvas.id) === path)).find(Boolean);
+      const firstIndex = first ? paths.indexOf(parentPath(first.id)) : paths.length;
+      const failure = results.slice(0, firstIndex).find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+      if (first) canvases.value = [first, ...canvases.value.filter(canvas => canvas !== first)];
     }
     if (cancelled) return;
     if (!canvases.value.length) {
@@ -391,6 +408,7 @@ async function applyCanvas(canvasId: string, directory: string, signal?: AbortSi
   if (currentCanvas) currentCanvas.flow = toObject();
   // 应用画布数据时暂时清空文件名，避免初始化触发自动保存。
   activeCanvasId.value = "";
+  props.onCanvasLoaded(nextCanvas.flow);
   setNodes(nextCanvas.flow.nodes);
   // 命中宽度由画布统一配置，不使用旧文件中的覆盖值。
   setEdges(nextCanvas.flow.edges.map(({ interactionWidth, ...edge }) => edge));

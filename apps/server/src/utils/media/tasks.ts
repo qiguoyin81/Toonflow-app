@@ -23,6 +23,7 @@ const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const mediaSchema = z.strictObject({ path: relativePathSchema, mimeType: z.string().min(1).max(256), mediaType: mediaTypeSchema });
 const checkpointSchema = z.strictObject({
   providerData: z.record(z.string(), z.json()).optional(),
+  comfyRoute: z.strictObject({ providerId: z.string().min(1).max(96), modelId: z.string().min(1).max(200), address: z.string().min(1).max(4096) }).optional(),
   assets: z.array(z.strictObject({
     type: z.literal("url"), mediaType: mediaTypeSchema, url: z.string().regex(/^https?:\/\//i),
     mimeType: z.string().optional(), name: z.string().optional(),
@@ -262,8 +263,15 @@ function publicData(task: MediaTask) {
 
 async function snapshot(task: MediaTask, owner?: AuthIdentity | null) {
   const { taskId, state, nodeId, canvasPath, result } = task.record;
-  return { taskId, state, resumable: await resumable(task), nodeId, canvasPath,
-    ...(owner?.role === "user" ? {} : { providerData: publicData(task) }), ...(result ? { result } : {}) };
+  const canResume = await resumable(task);
+  // Keep the original failure in the task record; a status query is not a new
+  // connection attempt and must not report that historical error as current.
+  const currentResult = state === "interrupted" && !canResume
+    ? error<GeneratedMedia[]>(["旧任务缺少可恢复的任务凭据或完整结果，无法自动恢复。刷新不会向新服务器重新生成。请先核对原服务器任务，确认后再放弃旧任务并重新生成。",
+      result?.message ? `上次失败记录（非本次连接结果）：${result.message}` : ""].filter(Boolean).join("\n"), null, 409)
+    : result;
+  return { taskId, state, resumable: canResume, nodeId, canvasPath,
+    ...(owner?.role === "user" ? {} : { providerData: publicData(task) }), ...(currentResult ? { result: currentResult } : {}) };
 }
 
 async function finalizeCharge(task: MediaTask, outcome: ModelOutcome) {

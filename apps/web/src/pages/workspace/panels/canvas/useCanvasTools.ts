@@ -1,4 +1,5 @@
 import { inject, nextTick, watch, type Ref } from "vue";
+import { z } from "@toonflow/nodes-scaffold/runtime";
 import { useVueFlow, type XYPosition } from "@vue-flow/core";
 import { useNodeEvent, useNodeToolsContext, validateConnection } from "@toonflow/nodes-scaffold/runtime";
 import { canvasSchemas, isNodeToolAllowed, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
@@ -13,6 +14,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
 import { arrangeCanvas } from "./arrangeCanvas";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
+import { remapNodeReferences } from "./canvasFiles";
 
 export function useCanvasTools(options: {
   availableNodes: Ref<{ type: string; label: string }[]>;
@@ -244,6 +246,46 @@ export function useCanvasTools(options: {
         renames.forEach(rename => flow.updateNodeData(rename.nodeId, { label: rename.label }));
         await nextTick();
         return { nodes: renames.map(rename => nodeInfo(rename.nodeId)) };
+      }
+      case "orderSeriesReferences": {
+        const { nodeId, ordered } = z.object({ nodeId: z.string(), ordered: z.array(z.object({ source: z.string(), sourceHandle: z.enum(["image", "audio"]) })) }).parse(request.args);
+        const node = findNode(nodeId);
+        if (node.type !== "remote-videoGenerationNode") throw new Error("分镜视频节点类型不符");
+        const incoming = flow.getEdges.value.filter(edge => edge.target === nodeId && edge.targetHandle === "in");
+        const keys = ordered.map(ref => {
+          if (!incoming.some(edge => edge.source === ref.source && edge.sourceHandle === ref.sourceHandle)) throw new Error("分镜参考连线不完整，请重新同步");
+          return encodeURIComponent(JSON.stringify([ref.source, ref.sourceHandle]));
+        });
+        const previous = node.data.referenceOrder as Record<string, string[]> | undefined;
+        const order = [...keys, ...(previous?.in ?? []).filter(key => !keys.includes(key))];
+        if (JSON.stringify(order) !== JSON.stringify(previous?.in)) flow.updateNodeData(nodeId, { referenceOrder: { ...previous, in: order } });
+        return nodeId;
+      }
+      case "mergeSeriesAssetNodes": {
+        const { canonicalId, duplicateIds } = z.object({ canonicalId: z.string().min(1), duplicateIds: z.array(z.string().min(1)).min(1).max(64) }).strict().parse(request.args);
+        const ids = new Set(duplicateIds);
+        if (ids.size !== duplicateIds.length || ids.has(canonicalId)) throw new Error("重复资产节点参数无效");
+        const canonical = findNode(canonicalId);
+        const imagePath = (node: typeof canonical) => (node.data.outputs as { image?: { value?: { url?: string } } } | undefined)?.image?.value?.url;
+        if (canonical.type !== "remote-imageNode" || !imagePath(canonical)) throw new Error("保留的资产节点没有有效图片");
+        for (const id of ids) {
+          const node = findNode(id);
+          if (node.type !== canonical.type || imagePath(node) !== imagePath(canonical)) throw new Error(`旧资产节点 ${id} 的图片不同或不可用，请保留并检查后再合并`);
+        }
+        const edges = flow.getEdges.value;
+        const moving = edges.filter(edge => ids.has(edge.source));
+        for (const edge of moving) {
+          if (edge.sourceHandle !== "image" || !edge.targetHandle) throw new Error(`旧连线 ${edge.id} 无法安全迁移`);
+          if (edges.some(other => other.id !== edge.id && (ids.has(other.source) || other.source === canonicalId) && other.target === edge.target && other.sourceHandle === edge.sourceHandle && other.targetHandle === edge.targetHandle)) throw new Error(`节点 ${edge.target} 已有重复资产连线，请先检查画布`);
+          const targetNode = findNode(edge.target);
+          const connection = { source: canonicalId, sourceHandle: edge.sourceHandle, target: edge.target, targetHandle: edge.targetHandle };
+          if (canonical.connectable === false || targetNode.connectable === false || !validateConnection(connection, { sourceNode: canonical, targetNode, nodes: flow.getNodes.value, edges: edges.filter(item => item.id !== edge.id) })) throw new Error(`旧连线 ${edge.id} 不能连接到保留的资产节点`);
+        }
+        const remap = new Map(duplicateIds.map(id => [id, canonicalId]));
+        for (const targetId of new Set(moving.map(edge => edge.target))) remapNodeReferences(findNode(targetId), remap, true);
+        flow.setEdges(current => current.map(edge => ids.has(edge.source) ? { ...edge, source: canonicalId } : edge));
+        await nextTick();
+        return { canonicalId, retainedNodeIds: duplicateIds, movedEdgeIds: moving.map(edge => edge.id) };
       }
       case "connectNodes": {
         const { connections } = canvasSchemas.connectNodes.parse(request.args);

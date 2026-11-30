@@ -62,6 +62,7 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   const input = inputSchema.parse(req.body, validationOptions());
+  if (input.providerId === "toonflowChatgpt") u.chatgpt.assertChatgptRequest(req);
   const configured = await u.ai.getConfiguredModel(input.providerId, input.modelId);
   const controller = new AbortController();
   const identity = u.multiTenant.requestIdentity(req);
@@ -136,7 +137,9 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   } catch (cause) {
     if (!res.headersSent) throw cause;
     const receipt = (cause as ModelRunFailure | null)?.billing ?? billing;
-    send({ type: "error", message: configured.route ? translateMessage("模型请求失败，请稍后重试") : cause instanceof Error ? translateError(cause) : translateMessage("模型请求失败"),
+    const failureMessage = configured.chatgpt && cause instanceof Error && /fetch failed/i.test(cause.message)
+      ? "ChatGPT 生成请求失败：网络连接中断" : cause instanceof Error ? translateError(cause) : translateMessage("模型请求失败");
+    send({ type: "error", message: configured.route ? translateMessage("模型请求失败，请稍后重试") : failureMessage,
       ...(receipt ? { billing: receipt } : {}) });
   } finally {
     clearInterval(heartbeat);

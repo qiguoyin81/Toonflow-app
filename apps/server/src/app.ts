@@ -3,7 +3,7 @@ import express from "express";
 import cors from "cors";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
-import { lstat, readFile, readdir, unlink } from "@toonflow/file";
+import { cp, existsSync, lstat, readFile, readdir, unlink } from "@toonflow/file";
 import type { Request, Response, NextFunction } from "express";
 import buildRoute from "@/core";
 import { errorFromCause } from "@/lib/responseFormat";
@@ -85,7 +85,15 @@ export async function createApp({
     await initializePlugins(resolve(dataDirectory, "providers"), sourceDirectory, autoInstallProviders, providerRevision);
   }
   // ACT: 技能和团队只补首次安装，保留用户修改。
-  if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
+  if (dataDirectory && skillsRoot) {
+    const skills = resolve(dataDirectory, "skills");
+    await initializePlugins(skills, skillsRoot);
+    // 已完成首次安装的项目也需要新增的分镜写作技能，已有同名文件保留。
+    const bundled = resolve(skillsRoot, "h3-prompt-writing");
+    if (existsSync(bundled) && !existsSync(resolve(skills, "h3-prompt-writing", "SKILL.md"))) {
+      await cp(bundled, resolve(skills, "h3-prompt-writing"), { recursive: true, force: false });
+    }
+  }
   if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
   const app = express();
   app.locals.appVersion = appVersion;

@@ -52,6 +52,7 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
   async function generate(mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal) {
     requireWorkspace();
     signal?.throwIfAborted();
+    if (request.providerId === "localCodex") throw new Error("本机 Codex 账号图片请通过画布图片节点生成");
     if (!modelGateway.enabled()) return generateMedia(cwd, mediaType, request, signal);
     if (!actor) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });
     const taskId = crypto.randomUUID();

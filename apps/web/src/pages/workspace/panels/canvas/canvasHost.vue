@@ -32,6 +32,7 @@ import uploadPluginDialog from "@/components/settings/panels/pluginMarket/upload
 import { providePluginUpload } from "@/components/settings/panels/pluginMarket/marketUpload";
 import { createCanvasMention, mentionNodeOutputs, queryMentionNodes, type MentionCanvasSource } from "@toonflow/server/agent/mentionSources";
 import type { NodeDocumentState } from "@toonflow/nodes-scaffold/nodeDocument";
+import { isSharedSeriesMediaPath } from "@/pages/workspace/canvasFile";
 import { copyCanvasFiles, findRemainingCanvas, readCanvasFiles, type DocumentNode, type DocumentNodeOptions } from "./canvasFiles";
 
 const props = withDefaults(defineProps<{ active?: boolean; settingsVisible?: boolean }>(), { active: true, settingsVisible: false });
@@ -210,6 +211,26 @@ function resolveCanvasContext(fileName: string): CanvasContext | undefined {
 function getCanvasContext() {
   return props.active ? activeInstance.value?.getCanvasContext() : undefined;
 }
+async function openSeriesCanvas(directory: string, canvasPath: string) {
+  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重试");
+  checkDirectory(directory);
+  const panel = await ensureCanvas(canvasPath);
+  checkDirectory(directory);
+  const canvas = panel.getCanvasContext();
+  if (!canvas?.id || fileActionBusy) throw new Error("画布尚未就绪，请稍后重试");
+  return {
+    canvas,
+    flush: () => panel.flushSave(),
+    overviewNodeTypes: panel.overviewNodeTypes,
+    syncAssetNodes: panel.syncSeriesAssetNodes,
+    removeVideoNodes: (ids: string[], checkOwnership: () => void) => panel.unlinkSeriesNodes(directory, canvas.id, ids, ["remote-videoGenerationNode"], checkOwnership),
+    removeAssetNodes: (ids: string[], checkOwnership: () => void) => panel.unlinkSeriesNodes(directory, canvas.id, ids, ["remote-imageGenerationNode", "remote-imageNode"], checkOwnership),
+  };
+}
+
+function getSeriesCanvasContext() {
+  return activeInstance.value?.canvasReady ? activeInstance.value.getCanvasContext() : undefined;
+}
 
 async function flushSave(action?: () => Promise<void>) {
   const panels = entries.value.map(entry => instances.get(entry.key)).filter((panel): panel is CanvasInstance => !!panel);
@@ -266,6 +287,10 @@ async function performFileAction(directory: string, action: "copy" | "rename" | 
     if (target === path) return;
   }
   if (target) target = relativePath(target);
+  if (!nodeId && (action === "delete" || action === "rename" || action === "move")
+    && (isSharedSeriesMediaPath(path) || target && isSharedSeriesMediaPath(target))) {
+    throw new Error("剧集共享素材请在资产设定中管理");
+  }
   fileActionBusy = true;
   try {
     if (nodeId) {
@@ -407,7 +432,7 @@ const mentionSource: MentionCanvasSource = {
   },
 };
 
-defineExpose({ canvasId, canvasReady, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
+defineExpose({ canvasId, canvasReady, canvasListReady, getCanvasContext, getSeriesCanvasContext, activateCanvas, openSeriesCanvas, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
   addNodeAtPointer: () => activeInstance.value?.addNodeAtPointer(),
   openNodeSearch: () => activeInstance.value?.openNodeSearch(),
   mentionSource,

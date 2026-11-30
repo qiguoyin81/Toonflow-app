@@ -1,5 +1,6 @@
 import type { Edge, Node, ViewportTransform } from "@vue-flow/core";
 import axios from "axios";
+import { isSharedSeriesMediaPath } from "../../canvasFile";
 import type useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 
@@ -8,9 +9,9 @@ type CanvasFile = { toonflowCanvas: true; nodes: Node[]; edges: Edge[]; viewport
 export type DocumentNode = { canvasPath: string; nodeId: string; label: string; nodeType?: string; parentNode?: string };
 export type DocumentNodeOptions = { canvasPath?: string; includeGroups?: boolean; signal?: AbortSignal; onError?: (path: string, error: unknown) => void };
 
-export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>) {
+export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>, preserveMediaTask = false) {
   // 复制产生新节点，不能继承原节点的供应商任务身份。
-  if (node.data) delete node.data.mediaTask;
+  if (node.data && !preserveMediaTask) delete node.data.mediaTask;
   const remapReference = (value: string) => {
     try {
       const reference = JSON.parse(decodeURIComponent(value));
@@ -88,7 +89,7 @@ export async function copyCanvasFiles(files: Files, path: string, target: string
   const temporary = `.toonflowCopy${crypto.randomUUID()}`;
   const root = canvases.length ? (await files.list()).entries : [];
   const assets = root.some(entry => entry.type === "directory" && entry.path === "assets") ? (await files.list("assets")).entries : [];
-  const owned = new Set(assets.filter(entry => entry.type === "directory").map(entry => entry.name));
+  const owned = new Set(assets.filter(entry => entry.type === "directory" && !isSharedSeriesMediaPath(entry.path)).map(entry => entry.name));
   const copiedAssets: string[] = [];
   let createdAssets = false;
   let copied = false;

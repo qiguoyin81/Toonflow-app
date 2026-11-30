@@ -46,7 +46,7 @@ const directory = workspace.project?.directory;
 const editorApi = shallowRef<DockviewApi>();
 const activeSelection = shallowRef<TreeSelection>();
 const sessions = new Map<string, DocumentSession>();
-const views = new Map<string, EditorView>();
+const views = new Map<string, EditorView & { treePath?: string }>();
 const sessionWatchers = new Map<DocumentSession, () => void>();
 const uniqueSessions = () => [...new Set(sessions.values())];
 const refreshQueue = new Set<DocumentSession>();
@@ -98,10 +98,10 @@ function keepOpen(id: string) {
   saveLayout();
 }
 
-function addView(id: string, session: DocumentSession, preview = false, position?: { referencePanel: string; direction: "right" | "below" }) {
+function addView(id: string, session: DocumentSession, preview = false, position?: { referencePanel: string; direction: "right" | "below" }, treePath?: string) {
   if (sessions.has(id) || editorApi.value?.getPanel(id)) throw new Error("标签已打开，请重新选择");
   sessions.set(id, session);
-  views.set(id, shallowReactive({ preview, description: "" }));
+  views.set(id, shallowReactive({ preview, description: "", treePath }));
   try {
     editorApi.value!.addPanel({ id, title: session.context.resource.label, component: "extView", tabComponent: "editorTab", params: editorParams(id, session), position });
     updateTabDescriptions();
@@ -116,7 +116,7 @@ function saveLayout() {
   const panels = Object.fromEntries(Object.entries(layout.panels).map(([id, panel]) => [id, { ...panel, params: undefined }]));
   try {
     settingsStorage.setItem(layoutKey, JSON.stringify({ layout: { ...layout, panels }, treeWidth,
-      tabs: [...sessions].map(([id, session]) => ({ id, preview: views.get(id)?.preview, selection: selectionOf(session.context.resource), extensionId: session.extension.id })) }));
+      tabs: [...sessions].map(([id, session]) => ({ id, preview: views.get(id)?.preview, selection: selectionOf(session.context.resource, id), extensionId: session.extension.id })) }));
   } catch { /* 存储满或被禁用时仍允许正常编辑。 */ }
 }
 
@@ -159,9 +159,9 @@ async function chooseExtension(resource: ExtResource, force: boolean) {
   return resolveExtension(resource, choice.id);
 }
 
-function selectionOf(resource: ExtResource): TreeSelection {
+function selectionOf(resource: ExtResource, viewId?: string): TreeSelection {
   return resource.kind === "file" ? { filePath: resource.path, label: resource.label }
-    : { canvasPath: resource.path, nodeId: resource.nodeId, label: resource.label };
+    : { canvasPath: resource.path, nodeId: resource.nodeId, label: resource.label, treePath: viewId ? views.get(viewId)?.treePath : undefined };
 }
 
 function onLayoutReady({ api }: DockviewReadyEvent) {
@@ -195,7 +195,7 @@ async function onEditorReady({ api }: DockviewReadyEvent) {
   editorApi.value = api;
   disposables.push(api.onDidActivePanelChange(panel => {
     const session = panel && sessions.get(panel.id);
-    activeSelection.value = session ? selectionOf(session.context.resource) : undefined;
+    activeSelection.value = session ? selectionOf(session.context.resource, panel?.id) : undefined;
     refreshDocuments();
   }));
   disposables.push(api.onDidRemovePanel(panel => {
@@ -248,6 +248,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
   if (changingFiles) throw new Error("文件操作尚未完成，请稍后再打开");
   if (!directory || workspace.project?.directory !== directory) throw new Error("工作目录已切换");
   const api = await waitForControlValue(() => editorApi.value, signal);
+  const treePath = "nodeId" in selection ? selection.treePath : undefined;
   const resource: ExtResource = "filePath" in selection
     ? { kind: "file", directory, path: relativePath(selection.filePath), label: selection.label }
     : { kind: "canvasNode", directory, path: relativePath(selection.canvasPath), nodeId: selection.nodeId, label: selection.label };
@@ -271,7 +272,9 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
       extensionVersions.set(restoredId, extensionVersions.get(match![0]));
       return match![1];
     }
+    views.get(existing.id)!.treePath = treePath;
     existing.api.setActive();
+    activeSelection.value = selectionOf(match![1].context.resource, existing.id);
     if (!preview) keepOpen(existing.id);
     const session = match![1];
     await session.ready;
@@ -292,7 +295,9 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
     && (resource.kind === "file" || session.context.resource.kind === "canvasNode" && session.context.resource.nodeId === resource.nodeId));
   if (concurrent) {
     if (concurrent[1].extension.id === extension.id) {
+      views.get(concurrent[0])!.treePath = treePath;
       api.getPanel(concurrent[0])!.api.setActive();
+      activeSelection.value = selectionOf(concurrent[1].context.resource, concurrent[0]);
       if (!preview) keepOpen(concurrent[0]);
       return concurrent[1];
     }
@@ -326,7 +331,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
   session.extensionChanged = !!olderSession;
   extensionVersions.set(id, olderSession ? "pending-update" : extensionRevision(extension.id));
   try {
-    addView(id, session, preview);
+    addView(id, session, preview, undefined, treePath);
     sessionWatchers.set(session, watch(() => session.context.dirty, dirty => {
       if (dirty) for (const [viewId, current] of sessions) if (current === session) keepOpen(viewId);
     }, { flush: "sync" }));
@@ -348,7 +353,7 @@ async function closeEditor(id: string, remember = true) {
   const release = session.lock();
   try {
     await session.context.flushSave();
-    if (remember) closedTabs.push({ selection: selectionOf(session.context.resource), extensionId: session.extension.id });
+    if (remember) closedTabs.push({ selection: selectionOf(session.context.resource, id), extensionId: session.extension.id });
     if (closedTabs.length > 20) closedTabs.shift();
     editorApi.value?.getPanel(id)?.api.close();
   } finally { session.closing = false; release(); }

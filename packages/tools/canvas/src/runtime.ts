@@ -22,7 +22,7 @@ export function isNodeToolAllowed(name: string, permissions: NodeToolPermissions
 const nodeId = z.string().min(1).max(256);
 const position = z.strictObject({ x: z.number().finite(), y: z.number().finite() });
 const canvasId = nodeId.optional();
-const cursor = z.string().min(1).max(4096).optional();
+const cursor = z.string().min(1).max(4096).describe("首次查询不要传 cursor；下一页仅使用上次结果中的 nextCursor，不要自行填写 0、null 或其他值。游标失效后省略 cursor 重新查询。").optional();
 const nodeIds = z.array(nodeId).min(1).max(20);
 
 export const canvasSchemas = {

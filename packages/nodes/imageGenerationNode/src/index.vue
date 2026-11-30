@@ -477,6 +477,31 @@ nodeTools.register({
 });
 
 nodeTools.register({
+  name: "setImage",
+  description: "选择工作区内已有的图片文件作为此节点的输出，path 使用工作区相对路径",
+  parameters: z.strictObject({
+    path: z.string().min(1).max(4096),
+    mimeType: z.string().regex(/^image\/[a-zA-Z0-9.+-]+$/),
+  }),
+  async execute({ path, mimeType }, { signal }) {
+    signal?.throwIfAborted();
+    if (generating.value || uploading.value || deleting.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy) {
+      throw new Error("图片处理中，请稍后重试");
+    }
+    uploading.value = true;
+    try {
+      const content = await files.getWorkspaceFiles().read(path);
+      signal?.throwIfAborted();
+      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("图片不能为空且不能超过 100 MB");
+      outputs.value.image = { dataType: "IMAGE", value: { url: path, mimeType } };
+      return outputs.value.image;
+    } finally {
+      uploading.value = false;
+    }
+  },
+});
+
+nodeTools.register({
   name: "setPrompt",
   description: "修改此节点的普通图片生成提示词，仅接收 prompt，支持 {{ref 1}} 等参考标记；分辨率 size、比例 ratio 等配置须先用 node:getConfig 查询能力，再单独调用 node:setConfig；不修改局部重绘提示词，不启动生成",
   parameters: z.strictObject({ prompt: z.string() }),

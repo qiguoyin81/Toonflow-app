@@ -2,6 +2,15 @@
   <div class="providerList">
     <div class="itemList">
       <toonflowProviderCard scope="media" :provider="providers.find(item => item.id === 'toonflow')" />
+      <el-card class="providerItem" shadow="never">
+        <div class="providerHeader"><div class="providerInfo"><div class="providerHeading"><el-text class="providerName" tag="strong">ComfyUI 服务器组</el-text></div><el-text size="small" type="info">服务器路由 · {{ comfyRoutes.length }} 条</el-text></div></div>
+        <p>配置各台服务器的名称与地址，获取同名固定工作流后，批量任务自动分配。</p>
+        <div v-for="route in comfyRoutes" :key="route.fileName" class="providerFooter">
+          <div class="providerMeta"><el-text>{{ route.label }}</el-text><el-tag size="small" :type="comfyConfigured(route.id) ? 'success' : 'info'">{{ comfyConfigured(route.id) ? '地址已配置' : route.id === 'chenyuComfy' ? '地址待核查' : '待配置地址' }}</el-tag><el-text size="small" type="info">{{ route.models.length }} 个模型</el-text></div>
+          <el-space class="itemActions" wrap><el-button v-if="route.supportsModelDiscovery" text :loading="fetchingFile === route.fileName" :disabled="!!fetchingFile || !!deletingFile || !!route.loadError || !route.revision" @click="fetchModels(route)">获取模型</el-button><el-button text :disabled="!!fetchingFile || !!deletingFile || !!route.loadError" @click="editProvider(route)">编辑</el-button><el-popconfirm title="确定删除此路由及其模型？" confirmButtonText="删除" cancelButtonText="取消" @confirm="deleteProvider(route)"><template #reference><el-button text type="danger" :disabled="!!fetchingFile || !!deletingFile || !route.revision">删除</el-button></template></el-popconfirm></el-space>
+        </div>
+        <el-button :icon="IconPlus" @click="openComfyServer">添加路由</el-button>
+      </el-card>
       <el-card v-for="item in visibleProviders" :key="item.fileName" class="providerItem" shadow="never">
         <div class="providerHeader">
           <div v-if="item.icon" class="providerMark" aria-hidden="true">
@@ -18,10 +27,10 @@
         <div class="providerFooter">
           <div class="providerMeta">
             <el-tag v-if="item.version" size="small" type="info" effect="plain">v{{ item.version }}</el-tag>
-            <el-text size="small" type="info">{{ item.models.length }} 个模型</el-text>
+            <el-text size="small" type="info">{{ item.models.length }} 个模型</el-text><el-tag v-if="item.id.startsWith('comfyServer')" size="small" :type="comfyConfigured(item.id) ? 'success' : 'info'">{{ comfyConfigured(item.id) ? '地址已配置' : '待配置地址' }}</el-tag>
           </div>
           <el-space class="itemActions" wrap>
-            <el-button v-if="item.modelsUrl" text :icon="IconDownload" :loading="fetchingFile === item.fileName" :disabled="!!fetchingFile || !!deletingFile || !!item.loadError || !item.revision" @click="fetchModels(item)">获取模型</el-button>
+            <el-button v-if="item.modelsUrl || item.supportsModelDiscovery" text :icon="IconDownload" :loading="fetchingFile === item.fileName" :disabled="!!fetchingFile || !!deletingFile || !!item.loadError || !item.revision" @click="fetchModels(item)">获取模型</el-button>
             <el-button text :icon="IconEdit" :disabled="!!fetchingFile || !!deletingFile || !!item.loadError" @click="editProvider(item)">编辑模型</el-button>
             <el-button text :icon="IconCode" :disabled="!!fetchingFile || !!deletingFile || !item.revision" @click="editProviderCode(item)">编辑代码</el-button>
             <el-popconfirm title="确定删除此供应商及其模型？" confirmButtonText="删除" cancelButtonText="取消" @confirm="deleteProvider(item)">
@@ -35,19 +44,27 @@
       <el-button class="addButton" :icon="IconPlus" @click="openAdd('builtin')">添加供应商</el-button>
       <el-button class="addButton" :icon="IconSettings" @click="openAdd('custom')">添加自定义供应商</el-button>
     </div>
+    <el-dialog v-model="comfyVisible" title="添加 ComfyUI 服务器" width="min(500px, 90vw)" :closeOnClickModal="false" :closeOnPressEscape="!comfySaving" :showClose="!comfySaving">
+      <el-form labelPosition="top"><el-form-item label="服务器名称"><el-input v-model="comfyName" maxlength="80" placeholder="例如：晨羽 A100 1号" :disabled="!!comfyAdded || comfySaving" /></el-form-item><el-form-item label="服务器地址（可稍后填写）"><el-input v-model="comfyUrl" placeholder="https://服务器地址" :disabled="comfySaving" /></el-form-item></el-form>
+      <el-alert v-if="comfyError" :title="comfyError" type="error" :closable="false" />
+      <p>添加后可在对应服务器卡片编辑地址，并点击获取模型。各服务器的配置和任务记录独立。</p>
+      <template #footer><el-button :disabled="comfySaving" @click="comfyVisible = false">关闭</el-button><el-button type="primary" :loading="comfySaving" :disabled="!comfyName.trim()" @click="addComfyServer">{{ comfyAdded ? '重试保存地址' : '添加服务器' }}</el-button></template>
+    </el-dialog>
     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :mode="addMode" :provider="editingSourceProvider" @added="saveProviderItem" @saved="saveProviderItem" />
     <component :is="editProviderDialog" v-model="editorVisible" :provider="editingProvider" @saved="saveProviderItem" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { createComfyProviderSource, validateComfyServerUrl } from "./comfyServer";
+import comfySource from "@toonflow/providers/media/chenyuComfy?raw";
 import { translate } from "@toonflow/i18n/vue";
 import axios from "axios";
 import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, shallowRef, type Component } from "vue";
 import { ElMessage } from "element-plus";
 import { IconPlus, IconSettings, IconEdit, IconTrash, IconDownload, IconCode } from "@tabler/icons-vue";
 import type { MediaProvider } from "@toonflow/provider-web/types";
-import { saveSettings } from "@/stores/settings";
+import { saveSettings, settings } from "@/stores/settings";
 import { invalidateNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
 import toonflowProviderCard from "../../toonflowProviderCard.vue";
 
@@ -55,7 +72,8 @@ defineProps<{ visible?: boolean }>();
 const mediaProviderDialog = shallowRef<Component>();
 const editProviderDialog = shallowRef<Component>();
 const providers = ref<MediaProvider[]>([]);
-const visibleProviders = computed(() => providers.value.filter(item => item.id !== "toonflow"));
+const comfyRoutes = computed(() => providers.value.filter(item => item.id === "chenyuComfy" || item.id.startsWith("comfyServer")));
+const visibleProviders = computed(() => providers.value.filter(item => item.id !== "toonflow" && item.id !== "chenyuComfy" && !item.id.startsWith("comfyServer")));
 const providerDialogVisible = ref(false);
 const editorVisible = ref(false);
 const addMode = ref<"builtin" | "custom">("builtin");
@@ -64,6 +82,41 @@ const editingSourceProvider = ref<MediaProvider>();
 const deletingFile = ref("");
 const fetchingFile = ref("");
 let loadRequest = 0;
+const comfyVisible = ref(false), comfyName = ref(""), comfyUrl = ref(""), comfyError = ref(""), comfySaving = ref(false);
+const comfyAdded = ref<MediaProvider>();
+function comfyConfigured(id: string) {
+  const configs = settings.value.mediaProviderConfigs;
+  if (!configs || typeof configs !== "object" || Array.isArray(configs)) return false;
+  const config = (configs as Record<string, unknown>)[id];
+  return !!config && typeof config === "object" && typeof (config as Record<string, unknown>).baseUrl === "string" && !!((config as Record<string, string>).baseUrl ?? "").trim();
+}
+function openComfyServer() { comfyName.value = ""; comfyUrl.value = ""; comfyError.value = ""; comfyAdded.value = undefined; comfyVisible.value = true; }
+async function addComfyServer() {
+  if (comfySaving.value) return;
+  comfySaving.value = true; comfyError.value = "";
+  try {
+    const url = validateComfyServerUrl(comfyUrl.value);
+    if (!comfyAdded.value) {
+      const id = `comfyServer${crypto.randomUUID().replaceAll("-", "")}`;
+      const source = createComfyProviderSource(comfySource, id, comfyName.value);
+      const { data } = await axios.post<{ code: number; data: MediaProvider; message?: string }>("/api/providers/media/add", { source }, { headers: { "x-toonflow-workspace": "1" } });
+      if (data.code !== 200 || !data.data) throw new Error(data.message || "添加服务器失败");
+      comfyAdded.value = data.data; saveProviderItem(data.data); invalidateNodeModels("media");
+    }
+    if (url) {
+      const id = comfyAdded.value.id;
+      await saveSettings(current => {
+        const configs = current.mediaProviderConfigs;
+        if (configs !== undefined && (!configs || typeof configs !== "object" || Array.isArray(configs))) throw new Error("媒体供应商配置格式无效");
+        const entries = (configs ?? {}) as Record<string, Record<string, unknown>>;
+        return { mediaProviderConfigs: { ...entries, [id]: { ...(entries[id] ?? {}), baseUrl: url } } };
+      });
+    }
+    invalidateNodeModels("media"); comfyVisible.value = false;
+    ElMessage.success(url ? "服务器已添加，请获取模型" : "服务器已添加，请在编辑模型中填写地址");
+  } catch (error) { comfyError.value = `${comfyAdded.value ? "服务器已添加；" : ""}${axios.isAxiosError(error) ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "添加失败"}`; }
+  finally { comfySaving.value = false; }
+}
 
 function refreshInstalled(event: WindowEventMap["toonflow:plugin-installed"]) {
   if (event.detail.type === "provider") void loadProviders();
@@ -108,7 +161,7 @@ function editProvider(provider: MediaProvider) {
 }
 
 async function fetchModels(provider: MediaProvider) {
-  if (provider.id === "toonflow" || fetchingFile.value || deletingFile.value || !provider.modelsUrl || !provider.revision || provider.loadError) return;
+  if (provider.id === "toonflow" || fetchingFile.value || deletingFile.value || (!provider.modelsUrl && !provider.supportsModelDiscovery) || !provider.revision || provider.loadError) return;
   fetchingFile.value = provider.fileName;
   try {
     const { data } = await axios.post<{ code: number; data: MediaProvider; message: string }>("/api/providers/media/models", {

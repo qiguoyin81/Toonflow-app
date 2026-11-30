@@ -1,6 +1,11 @@
 import axios from "axios";
 import type useWorkspaceFiles from "@/lib/workspaceFiles";
 
+export function isSharedSeriesMediaPath(path: string) {
+  const normalized = path.replaceAll("\\", "/").toLowerCase();
+  return normalized === "assets" || /^(?:assets\/series|assets\/seriesexports)(?:\/|$)/.test(normalized);
+}
+
 type CanvasAssetNode = { id: string; data?: unknown };
 
 export function getCanvasAssetDirectories(nodes: CanvasAssetNode[], retainedNodes: CanvasAssetNode[]) {
@@ -19,7 +24,7 @@ export function getCanvasAssetDirectories(nodes: CanvasAssetNode[], retainedNode
   }
   // ACT: 仅清理节点所属目录，不把引用路径当作目录归属，避免误删 assets/generated 等共享目录。
   return [...new Set(nodes.map(node => node.id))]
-    .filter(id => id && !/[<>:"/\\|?*\x00-\x1f]/.test(id) && !/[. ]$/.test(id)
+    .filter(id => id && !["series", "seriesexports"].includes(id.toLowerCase()) && !/[<>:"/\\|?*\x00-\x1f]/.test(id) && !/[. ]$/.test(id)
       && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id) && !retained.has(id.toLowerCase()))
     .map(id => `assets/${id}`);
 }

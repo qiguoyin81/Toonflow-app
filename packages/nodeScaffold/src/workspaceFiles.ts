@@ -22,17 +22,22 @@ function getNodeDirectory(nodeId: string) {
   return `assets/${nodeId}`;
 }
 
-export async function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File) {
-  const directory = getNodeDirectory(nodeId);
-  for (const path of ["assets", directory]) {
+export function uploadNodeFile(files: WorkspaceFiles, nodeId: string, file: File) {
+  return uploadWorkspaceFile(files, getNodeDirectory(nodeId), file);
+}
+
+export async function uploadWorkspaceFile(files: WorkspaceFiles, directory: string, file: File) {
+  let path = "";
+  for (const segment of directory.split("/")) {
+    path = path ? `${path}/${segment}` : segment;
     await files.mkdir(path).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
       if (error.response?.data?.data?.code !== "EEXIST") throw error;
     });
   }
   const extension = file.name.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0].toLowerCase() ?? "";
-  const path = `${directory}/${crypto.randomUUID()}${extension}`;
-  await files.write(path, file, true);
-  return path;
+  const filePath = `${directory}/${crypto.randomUUID()}${extension}`;
+  await files.write(filePath, file, true);
+  return filePath;
 }
 
 export function useNodeFiles() {

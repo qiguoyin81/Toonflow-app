@@ -2,7 +2,7 @@ import axios from "axios";
 import { normalizeLocale } from "@toonflow/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { getNodeModelKey, invalidateNodeModels, readNodeModels, subscribeNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
+import { chatgptModelCatalogMessage, getNodeModelKey, invalidateNodeModels, readNodeModels, subscribeNodeModels } from "@toonflow/nodes-scaffold/nodeAi";
 import { canvasShortcutFields, defaultCanvasShortcuts, getShortcutBindings, isShortcutAllowed, normalizeShortcut, type CanvasShortcuts } from "@/lib/canvasShortcuts";
 import { normalizeNodeMenu, type StoredNodeMenuItem } from "@toonflow/server/nodeMenu";
 import { nodeToolPermissionsSchema } from "@toonflow/tool-canvas/runtime";
@@ -161,6 +161,7 @@ export async function refreshToonflowProvider() {
 
 type ResolvedAiModel = { providerId: string; providerLabel: string; modelId: string; routeId?: string; label: string; contextWindow: number; reasoningLevels: ThinkingLevel[] };
 const availableModels = ref<ResolvedAiModel[]>([]);
+export const chatgptModelNotice = ref("");
 export const modelChoices = computed(() => availableModels.value.map(model => ({ ...model, value: getNodeModelKey(model) })));
 
 function applyModelReasoning(models: ResolvedAiModel[]) {
@@ -170,7 +171,10 @@ function applyModelReasoning(models: ResolvedAiModel[]) {
 export async function refreshModelChoices(fresh = false, signal?: AbortSignal) {
   const version = multiTenantVersion;
   const models = await readNodeModels<ResolvedAiModel>("language", signal, fresh);
-  if (version === multiTenantVersion) applyModelReasoning(models);
+  if (version === multiTenantVersion) {
+    applyModelReasoning(models);
+    chatgptModelNotice.value = chatgptModelCatalogMessage();
+  }
 }
 
 subscribeNodeModels(type => {

@@ -10,13 +10,15 @@
       :loading="loading || historyLoading"
       @open-sub-agent="selectConversation"
       @back="backToParent"
-      @new-chat="newConversation"
+      @new-chat="newConversation()"
       @history="loadHistory(!initialized)"
-      @select="selectConversation"
+      @select="selectConversation($event)"
       @rename="renameConversation"
       @remove="removeConversation"
       @close="visible = false">
-      <template #actions><slot name="menuActions" /></template>
+      <template #actions>
+        <slot name="menuActions" />
+      </template>
     </agentMenu>
     <conversation
       v-for="item in conversations"
@@ -37,11 +39,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@toonflow/i18n/vue";
 import { ElMessage } from "element-plus";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useWorkspaceStore, type BoardPromptTask } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { stopAgent } from "@/lib/agentControl";
 import type { AgentConversation, AgentHistory, AgentMessage } from "./types";
@@ -85,6 +87,18 @@ function showConversation(session: AgentConversation | null, activate = true) {
   if (activate) conversationKey.value = key;
   return conversations.value[conversations.value.length - 1]!;
 }
+
+async function runBoardPrompt(task: BoardPromptTask) {
+  if (workspaceStore.project?.directory !== task.directory) throw new Error("工作区已切换");
+  const item = showConversation(null);
+  item.initialModel = task.model;
+  initialized.value = true;
+  await nextTick();
+  const view = conversationRefs.get(item.key);
+  if (!view) throw new Error("Agent 窗口尚未就绪");
+  await view.runBoardPrompt(task);
+}
+defineExpose({ runBoardPrompt });
 
 function setConversationRef(item: OpenConversation, instance: Element | ComponentPublicInstance | null) {
   if (!instance) { conversationRefs.delete(item.key); return; }
@@ -229,6 +243,7 @@ async function loadHistory(openLatest = false) {
   if (!directory || loading.value || historyLoading.value) return;
   const currentRequest = ++requestId;
   historyLoading.value = true;
+  const previousKey = conversationKey.value;
   loading.value = openLatest;
   try {
     const { data } = await axios.get<{ code: number; data: AgentHistory[]; message?: string }>("/api/agent/list", {
@@ -242,7 +257,7 @@ async function loadHistory(openLatest = false) {
     if (openLatest) {
       const session = !workspaceStore.pendingAgentMessage && data.data[0] ? await readConversation(directory, data.data[0].file) : null;
       if (currentRequest !== requestId) return;
-      showConversation(session);
+      if (conversationKey.value === previousKey) showConversation(session);
       initialized.value = true;
     }
   } catch (error) {

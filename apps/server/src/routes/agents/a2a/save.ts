@@ -16,6 +16,7 @@ export default Router().put("/", validateFields({
 }), async (req, res) => {
   if (!u.workspace.isLocalWorkspaceRequest(req)) return res.status(403).json(error("请在桌面端或服务器本机管理 A2A 设置", null, 403));
   const { enabled, providerId, modelId, thinkingLevel } = req.body;
+  if (enabled && providerId === "toonflowChatgpt") throw Object.assign(new Error("ChatGPT 套餐不能用于远程 A2A 服务"), { status: 403 });
   let directory = req.body.directory as string;
   // ACT: 关闭入口不依赖旧目录或模型仍存在；重新开启时再次严格校验。
   if (enabled) {

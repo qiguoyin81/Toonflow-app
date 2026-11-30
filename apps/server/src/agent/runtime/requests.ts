@@ -13,6 +13,8 @@ import { createBillingUsageTracker } from "@/utils/ai/billingUsage";
 import { modelGateway, requireDirectModelAccess } from "@/utils/multiTenant/gateway";
 import type { ModelOutcome } from "@toonflow/multi-tenant-gateway/types";
 import { getRuntimeModelConfiguration } from "@/agent/runtime/model";
+import { getChatgptAccessToken } from "@/utils/chatgpt/auth";
+import { prepareChatgptPayload } from "@/utils/chatgpt/requests";
 import { t } from "@/lib/i18n";
 
 function contentHash(value: unknown) {
@@ -21,7 +23,7 @@ function contentHash(value: unknown) {
 
 export function configureAgentRequests(session: AgentSession, limits?: { maxRequestImageBytes?: number; maxRequestBytes?: number }, runSignal?: AbortSignal, onRetry?: (replyTo?: string) => void) {
   const configured = getRuntimeModelConfiguration(session.modelRuntime);
-  if (configured?.route) session.setAutoRetryEnabled(false);
+  if (configured?.route || configured?.chatgpt) session.setAutoRetryEnabled(false);
   for (const value of Object.values(limits ?? {})) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) throw new Error("图片请求预算必须为正安全整数");
   }
@@ -104,7 +106,7 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
         }
         const provider = configured?.route ? configured.provider : getConfiguredProviders().find(item => item?.id === model.provider);
         const auth = await session.modelRuntime.getAuth(model, { apiKey: options?.apiKey, env: options?.env, signal: options?.signal });
-        const apiKey = options?.apiKey ?? auth?.auth.apiKey;
+        const apiKey = configured?.chatgpt ? await getChatgptAccessToken() : options?.apiKey ?? auth?.auth.apiKey;
         if (!configured?.route && model.provider.toLowerCase() === "toonflow" && (!provider || provider.apiKey !== apiKey)) {
           throw new Error("Toonflow 账号已变更，请重新发起请求");
         }
@@ -244,7 +246,7 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
           const stream = await raceWithAbortSignal(Promise.resolve(streamFunction(model, requestContext, {
             ...options,
             apiKey,
-            ...(configured?.route ? { maxRetries: 0, maxTokens: configured.model.maxOutputTokens } : {}),
+            ...(configured?.route ? { maxRetries: 0, maxTokens: configured.model.maxOutputTokens } : configured?.chatgpt ? { maxRetries: 0 } : {}),
             onPayload: async (payload, requestModel) => {
               try {
                 streamSignal.throwIfAborted();
@@ -278,7 +280,7 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
                   activeImages.push({ reference, file: image });
                 }
                 if (restart) throw rebuildRequest;
-                try { await files.prepare(body); }
+                try { if (!configured?.chatgpt) await files.prepare(body); }
                 catch (error) {
                   // 文件 ID 只缩小 JSON；供应商仍限制图片总字节和张数，超限也按旧观察卸载。
                   if (error instanceof FileRequestLimitError && offloadBytes(error.excessBytes, error.excessCount, true)) {
@@ -298,7 +300,7 @@ export function configureAgentRequests(session: AgentSession, limits?: { maxRequ
                   restart = true;
                 }
                 if (restart) throw rebuildRequest;
-                return body;
+                return configured?.chatgpt ? prepareChatgptPayload(body) : body;
               } catch (error) {
                 if (error !== rebuildRequest) fatalError = { error };
                 throw error;

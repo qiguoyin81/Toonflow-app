@@ -13,6 +13,7 @@ export type MediaProvider = {
   version?: string;
   readme?: string;
   modelsUrl?: string;
+  supportsModelDiscovery?: boolean;
   rules?: Record<string, unknown>[];
   models: MediaProviderModel[];
   revision: string;

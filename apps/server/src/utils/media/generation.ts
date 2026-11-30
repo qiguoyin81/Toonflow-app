@@ -11,10 +11,15 @@ import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/
 import { beginGeneration, getProviderPrice } from "@/utils/media/billing";
 import { detectMimeType, readPriceReference } from "@/utils/media/priceReference";
 import { modelGateway } from "@/utils/multiTenant/gateway";
+import { createOpenaiImageProvider, listOpenaiImageModels, openaiImageProviderId } from "./openaiImage";
+import { codexImageModel, createCodexImageProvider, hasLocalCodex } from "./codexImage";
+import { COMFY_GROUP_PROVIDER, COMFY_H3_MODEL, ComfyRoutePool, discoverComfyRoutes, isComfyH3Route, supportsComfyVideoReference, type ComfyRoute } from "./comfyRoutePool";
+const comfyPool = new ComfyRoutePool();
 
 const maxMediaSize = 100 * 1024 * 1024;
 export type MediaGenerationCheckpoint = {
   providerData?: ProviderTaskData;
+  comfyRoute?: ComfyRoute;
   assets?: Extract<MediaAsset, { type: "url" }>[];
   assetCount?: number;
   files?: (GeneratedMedia & { index: number; hash: string })[];
@@ -60,11 +65,11 @@ function imageOptions(value: unknown, pattern: RegExp) {
   return Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length <= 64 && item === item.trim() && pattern.test(item)))] : undefined;
 }
 
-export async function listMediaModels(): Promise<MediaModel[]> {
+export async function listMediaModels(includeLocalCodex = false): Promise<MediaModel[]> {
   if (modelGateway.enabled()) return modelGateway.catalog(["image", "video", "audio"]);
   const installedProviders = await listMediaProviders();
   installedProviders.sort((left, right) => Number(right.id === "toonflow") - Number(left.id === "toonflow"));
-  return installedProviders.filter(provider => provider.id !== "toonflow" || !!getAccountProvider()).flatMap(provider => provider.models.flatMap(model => {
+  const models = installedProviders.filter(provider => provider.id !== "toonflow" || !!getAccountProvider()).flatMap(provider => provider.models.flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     const builtIn = (mediaProviders as readonly Provider[]).find(item => item.id === provider.id)?.models.find(item => item.id === model.id);
     return [{
@@ -72,6 +77,7 @@ export async function listMediaModels(): Promise<MediaModel[]> {
       supportsPrice: "supportsPrice" in provider && provider.supportsPrice === true,
       rules: model.rules,
       mode: model.mode, durationResolutionMap: model.durationResolutionMap, audio: model.audio,
+      ...(model.type === "video" ? { imageRatios: imageOptions(model.imageRatios ?? builtIn?.imageRatios, /^(?:adaptive|[1-9]\d{0,3}:[1-9]\d{0,3})$/) } : {}),
       ...(model.type === "audio" ? { voices: model.voices } : {}),
       ...(model.type === "image" ? {
         imageSizes: imageOptions(Array.isArray(model.imageSizes) ? model.imageSizes : builtIn?.imageSizes, /^[^\u0000-\u001f\u007f]+$/),
@@ -79,6 +85,16 @@ export async function listMediaModels(): Promise<MediaModel[]> {
       } : {}),
     } as MediaModel];
   }));
+  const routes = discoverComfyRoutes(installedProviders, record(conf.get("settings", {}).mediaProviderConfigs));
+  const primary = routes.map(route => models.find(model => model.providerId === route.providerId && model.modelId === route.modelId)).find(Boolean);
+  // Previously installed H3 workflow definitions predate aspect-ratio metadata.
+  const referenceRoute = discoverComfyRoutes(installedProviders, record(conf.get("settings", {}).mediaProviderConfigs), true)
+    .map(route => models.find(model => model.providerId === route.providerId && model.modelId === route.modelId)).find(Boolean);
+  const referenceModes = Array.isArray(referenceRoute?.mode) ? referenceRoute.mode.filter(mode => supportsComfyVideoReference([mode])) : [];
+  if (primary) models.push({ ...primary, mode: [...(Array.isArray(primary.mode) ? primary.mode.filter(mode => !supportsComfyVideoReference([mode])) : []), ...referenceModes], imageRatios: primary.imageRatios ?? ["9:16", "16:9", "1:1", "4:3", "3:4"], providerId: COMFY_GROUP_PROVIDER, providerLabel: "ComfyUI 服务器组", modelId: COMFY_H3_MODEL, label: "ComfyUI · MiniMax H3", supportsPrice: false });
+  models.push(...listOpenaiImageModels());
+  if (includeLocalCodex && hasLocalCodex()) models.unshift(codexImageModel);
+  return models.filter(model => model.type !== "video" || !isComfyH3Route(model.providerId, model.modelId));
 }
 
 export async function readReference(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal): Promise<Extract<MediaInput, { type: "base64" }>> {
@@ -161,7 +177,7 @@ function resumableAssets(assets: MediaAsset[], mediaType: "image" | "video" | "a
 async function prepareRequest<T>(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest,
   read: (cwd: string, reference: MediaReference, type: string, signal?: AbortSignal) => Promise<T>, signal?: AbortSignal) {
   // ACT: 仅向已适配引用映射的内置供应商传递，其他第三方适配器仍接收原有公共参数。
-  const referenceOrder = mediaType === "video" && ["toonflow", "apiMart", "metaso", "compshare"].includes(request.providerId) ? request.referenceOrder : undefined;
+  const referenceOrder = mediaType === "video" && (["toonflow", "apiMart", "metaso", "compshare", "chenyuComfy"].includes(request.providerId) || request.providerId.startsWith("comfyServer")) ? request.referenceOrder : undefined;
   if (referenceOrder) {
     const media = { image: request.images, video: request.videos, audio: request.audios };
     for (const [index, reference] of referenceOrder.entries()) {
@@ -204,6 +220,15 @@ async function configuredProvider(request: MediaGenerationRequest, mediaType: "i
     const { upstream } = await modelGateway.resolve(mediaType, request.providerId, request.modelId, modelRouteCipher, request);
     const provider = await loadMediaProviderSource(upstream.source, upstream.config, signal, undefined, directory, saveTaskData, upstream.cloud);
     return { provider, request: { ...request, providerId: provider.id, modelId: upstream.upstreamModelId } };
+  }
+  if (request.providerId === openaiImageProviderId) {
+    if (mediaType !== "image" || resume) invalid("OpenAI 图片 API 仅支持提交新的图片任务");
+    return { provider: await createOpenaiImageProvider(request.modelId, signal), request };
+  }
+  if (request.providerId === codexImageModel.providerId) {
+    if (!hasLocalCodex() || mediaType !== "image" || request.modelId !== codexImageModel.modelId) invalid("本机 Codex 图片模型不可用");
+    if (resume) invalid("本机 Codex 图片任务中断后无法恢复，不会自动重提消耗额度");
+    return { provider: await createCodexImageProvider(signal), request };
   }
   const info = await getMediaProvider(request.providerId);
   if (!resume && !info.models.some(model => model.id === request.modelId && model.type === mediaType)) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
@@ -250,15 +275,37 @@ export async function generateMedia(
   requireGenerationMode(task);
   const checkpoint = task?.checkpoint;
   let submitted = task?.resume === true || !!checkpoint?.providerData || checkpoint?.assetCount !== undefined || !!checkpoint?.files?.length;
+  let release = () => {};
   try {
+    const savedServerChoice = mediaType === "video" && isComfyH3Route(request.providerId, request.modelId)
+      && !modelGateway.enabled() && !task?.modelRouteCipher;
+    // A node's old single-server selection is not task ownership. Only a submitted
+    // task retains its original route; every new H3 job uses the shared dispatcher.
+    if (request.providerId === COMFY_GROUP_PROVIDER || savedServerChoice && (!task?.resume || !!checkpoint?.comfyRoute)) {
+      if (modelGateway.enabled() || task?.modelRouteCipher || mediaType !== "video" || (!savedServerChoice && request.modelId !== COMFY_H3_MODEL) || !task) invalid("统一 ComfyUI 模型需要本地持久化视频任务");
+      const providers = await listMediaProviders(), configs = record(conf.get("settings", {}).mediaProviderConfigs);
+      const routes = discoverComfyRoutes(providers, configs, !task.resume && !!request.videos?.length);
+      let route: ComfyRoute;
+      if (task.resume) {
+        const saved = checkpoint?.comfyRoute;
+        if (!saved || !routes.some(item => item.providerId === saved.providerId && item.modelId === saved.modelId && item.address === saved.address)) invalid("原 ComfyUI 路由不存在或地址已变更，请恢复原配置后再核查任务");
+        route = saved;
+      } else {
+        if (!routes.length && request.videos?.length) invalid("没有识别到支持参考视频的 ComfyUI 路由，请检查实例并重新获取模型");
+        const reservation = await comfyPool.reserve(routes, signal);
+        route = reservation.route; release = reservation.release;
+        await task.save({ comfyRoute: route });
+      }
+      request = { ...request, providerId: route.providerId, modelId: route.modelId };
+    }
     return await executeMedia(cwd, mediaType, request, signal, task, () => { submitted = true; });
   } catch (cause) {
     // ACT: 仅宿主确认尚未调用供应商的异常证明未提交；供应商错误码不能伪造此证据。
-    if (!task?.modelRouteCipher || submitted) throw cause;
+    if (submitted) throw cause;
     const failure = cause instanceof Error ? cause : new Error(String(cause));
     notSubmittedFailures.add(failure);
     throw failure;
-  }
+  } finally { release(); }
 }
 
 async function executeMedia(
