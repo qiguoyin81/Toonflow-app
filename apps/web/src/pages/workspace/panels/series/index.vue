@@ -348,6 +348,7 @@
             <details v-if="asset.derivatives?.length" class="assetVersions"><summary>衍生项（{{ asset.derivatives.length }}）</summary>
               <div v-for="name in asset.derivatives" :key="name" class="derivativeItem">
                 <strong>{{ name }}</strong>
+                <span v-if="asset.derivativeNotes?.[name]">{{ asset.derivativeNotes[name] }}</span>
                 <template v-for="item in [asset.derivativeImages?.find(value => value.name === name)]" :key="name">
                   <assetImage v-if="item?.selectedImageId && item.images.find(image => image.id === item.selectedImageId)" :directory="workspace.project!.directory" :path="item.images.find(image => image.id === item.selectedImageId)!.path" :mimeType="item.images.find(image => image.id === item.selectedImageId)!.mimeType" :label="`${asset.name} · ${name}`" />
                   <span v-else class="assetEpisode">暂无已采用的衍生图片</span>
@@ -1862,7 +1863,7 @@ async function extractAssets(confirm = false, signal?: AbortSignal, textChoice?:
     const result = await ai.generate({ ...identity, ...assetPrompt(spec || knownStyle, episode.scenes ?? [], current.assets ?? []), onEvent, signal }, snapshot);
     signal?.throwIfAborted();
     if (result.truncated) throw new Error("模型输出达到上限，资产清单不完整，未保存。请改用输出上限更高的模型后重试");
-    const items = z.array(z.object({ group: z.enum(["character", "scene", "prop"]), name: z.string(), prompt: z.string(), aliases: z.array(z.string()).optional(), derivatives: z.array(z.string()).optional(), sourceScenes: z.array(z.number()).optional() }).passthrough()).max(500).parse(readModelJsonList(result.text));
+    const items = z.array(z.object({ group: z.enum(["character", "scene", "prop"]), name: z.string(), prompt: z.string(), aliases: z.array(z.string()).optional(), derivatives: z.array(z.unknown()).optional(), sourceScenes: z.array(z.number()).optional() }).passthrough()).max(500).parse(readModelJsonList(result.text));
     const assets = normalizeAssets(items);
     if (!assets.length) throw new Error("未提取到资产，请检查分场内容后重试");
     const updated = mergeAssets(styledProject, episode.id, { assets });
@@ -2003,7 +2004,7 @@ async function generateDerivativeImage(id: string, name: string) {
   if (asset.name !== draft.name || asset.description !== draft.description || asset.prompt !== draft.prompt || visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存资产设定和全剧视觉风格"; return; }
   if (asset.derivativeImages?.find(item => item.name === name)?.imageTask?.state === "pending") { error.value = "该衍生项已有待核查任务"; return; }
   const identity = getNodeModelIdentity(choice);
-  const prompt = [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}`].filter(Boolean).join("\n\n");
+  const prompt = [(current.visualStyleSpec ?? current.visualStyle)?.trim(), asset.prompt.trim(), `以参考图为原资产，保持同一主体及其身份和结构，生成以下衍生状态：${name}${asset.derivativeNotes?.[name] ? `（${asset.derivativeNotes[name]}）` : ""}`].filter(Boolean).join("\n\n");
   const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: imageSettings.value.size, ratio: imageSettings.value.ratio, other: { ...imageSettings.value.other } };
   busy.value = true; error.value = ""; progress.value = "正在查询衍生图片费用…";
   try {
