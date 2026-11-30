@@ -2410,6 +2410,7 @@ async function reviewStoryboard(choice: SeriesLanguageModel, basis: string, cand
       },
     });
     signal.throwIfAborted();
+    if (result.truncated) throw new Error("核对输出达到上限，核对未完成");
     const issues = readStoryboardReview(result.text, candidates.map(item => item.board));
     if (strict && issues.size) throw new Error(reviewFailureMessage(issues));
     sceneProgressText.value += issues.size ? `\n核对发现 ${issues.size} 板有问题，已标记待复核，正在保存。` : "\n核对通过，正在保存。";
@@ -2465,6 +2466,7 @@ async function generateScriptStoryboard(signal?: AbortSignal, textChoice?: Serie
     });
     signal?.throwIfAborted();
     if (current !== project.value || selectedId.value !== episode.id) throw new Error("项目已变化，请重新打开本集");
+    if (result.truncated) throw new Error("模型输出达到上限，分镜不完整，未保存。请改用输出上限更高的模型，或缩短本集剧本后重试");
     const rows = readStoryboardJson(result.text);
     if (!Array.isArray(rows)) throw new Error("分镜结果必须为完整列表，未保存");
     let generated = parseStoryboard(normalizeOriginalBoards(rows, scenes.length), scenes, assets);
