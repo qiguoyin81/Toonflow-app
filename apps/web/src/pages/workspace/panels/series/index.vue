@@ -2153,8 +2153,20 @@ async function generateAssetImage(id: string) {
   if (visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存全剧视觉风格"; return; }
   const prompt = assetImagePrompt(asset.kind, current.visualStyleSpec ?? current.visualStyle ?? "", asset.prompt);
   const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, size: imageSettings.value.size, ratio: assetImageRatio(asset.kind, choice.imageRatios, imageSettings.value.ratio, videoSettings.value.ratio), other: { ...imageSettings.value.other } };
-  busy.value = true; error.value = ""; progress.value = "正在生成资产图片…";
+  busy.value = true; error.value = ""; progress.value = "正在查询资产图片费用…";
   try {
+    // 新图会自动采用，替换所有集里引用原图的分镜参考；已有采用图时说明影响范围。
+    const usage = asset.selectedImageId ? current.episodes.flatMap(episode => {
+      const boards = (episode.shots ?? []).filter(shot => shot.assetRefs?.some(ref => ref.assetId === id && !ref.derivative));
+      return boards.length ? [{ number: episode.number, boards: boards.length, videos: boards.filter(shot => shot.selectedVideoId).length }] : [];
+    }) : [];
+    const boards = usage.reduce((sum, item) => sum + item.boards, 0), videos = usage.reduce((sum, item) => sum + item.videos, 0);
+    const estimate = choice.supportsPrice ? await ai.getMediaPrice({ ...request, mediaType: "image" }).catch(() => null) : null;
+    const approved = await ElMessageBox.confirm([`资产：${asset.name}`, `模型：${choice.label}`, `预计费用：${estimate?.price ?? "未知，以供应商实际结算为准"}`,
+      boards ? `生成后将自动采用新图片。${usage.map(item => `第 ${item.number} 集`).join("、")}共 ${boards} 板分镜引用了当前图片，参考图会随之替换${videos ? `，其中 ${videos} 板已选用的视频会标记需要复核` : ""}。` : ""].filter(Boolean).join("\n"),
+    "确认生成资产图片", { type: "warning", confirmButtonText: "生成", cancelButtonText: "取消" }).then(() => true, () => false);
+    if (!approved) return;
+    progress.value = "正在生成资产图片…";
     const task: AssetImageTask = { taskId: crypto.randomUUID(), state: "pending", ...identity, prompt: request.prompt, size: request.size, ratio: request.ratio, createdAt: new Date().toISOString() };
     generatingAssetIds.value.add(id);
     await persist(setAssetTask(current, id, task), directory);
