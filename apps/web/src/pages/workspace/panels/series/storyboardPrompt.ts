@@ -73,7 +73,7 @@ export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAss
     name: asset.name, kind: asset.kind,
     description: asset.description?.trim() || undefined,
     prompt: asset.prompt?.trim() || undefined,
-    derivatives: asset.derivatives?.length ? asset.derivatives : undefined,
+    derivatives: asset.derivatives?.length ? asset.derivatives.map(name => asset.derivativeNotes?.[name] ? `${name}（${asset.derivativeNotes[name]}）` : name) : undefined,
   }));
   return [
     basis && `【生成依据与优先级】原剧本的台词、情绪、重音、停顿、动作先后与明确空间关系必须保留；分场补充制作安排，不能覆盖原文。资产设定锁定身份、服装、场景结构，不把三视图或衍生图要求当成剧情。明确冲突注明待确认，不擅自改戏。\n【本集原剧本】\n${basis.script || "未提供原文"}`,
@@ -95,7 +95,7 @@ export function boardAssetContext(shot: SeriesShot, assets: SeriesAsset[], visua
   const settings = (shot.assetRefs ?? []).map(ref => {
     const asset = assets.find(item => item.id === ref.assetId);
     return { name: asset?.name, kind: asset?.kind, description: asset?.description, prompt: asset?.prompt,
-      derivative: ref.derivative, needsReview: ref.needsReview };
+      derivative: ref.derivative, derivativeNote: ref.derivative ? asset?.derivativeNotes?.[ref.derivative] : undefined, needsReview: ref.needsReview };
   });
   return `【本板资产与编号依据，只读】\n仅有文字设定，未提供图片像素，不谎称看过参考图。只沿用与本镜相关的身份、服装、空间与道具事实，不搬入生图构图要求。衍生状态以本板所选项为准。以下编号与实际提交顺序相同，相邻板编号不得混用。\n${JSON.stringify({ visualStyle, settings, references: refs.available.map((slot, index) => ({ name: slot.name, kind: slot.kind, ref: index + 1 })), voices: [...refs.voiceLabels].map(([speaker, assetId]) => ({ speaker, ref: refs.available.findIndex(slot => slot.assetId === assetId && slot.kind === "audio") + 1 })) })}`;
 }
