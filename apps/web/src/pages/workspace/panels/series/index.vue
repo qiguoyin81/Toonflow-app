@@ -2638,6 +2638,12 @@ function prepareVideoRequest(directory: string, shot: SeriesShot, choice: NodeMe
   const task = { ...identity, prompt, duration, ratio: request.ratio ?? "", ...(request.resolution ? { resolution: request.resolution } : {}), ...(mode ? { mode } : {}), references: references.map(({ name: _name, derivative: _derivative, ...item }) => item), ...(voiceReferences.length ? { voiceReferences: voiceReferences.map(({ name: _name, ...item }) => item) } : {}) };
   return { request, task };
 }
+// 请求只在模型声明支持所选画幅时才带上 ratio，否则按模型默认画幅出片；这里只提示，不拦截。
+function ratioNotice(choice: NodeMediaModel, ratio: string) {
+  if (!choice.imageRatios?.length) return "当前视频模型未声明支持的画幅，将按模型默认画幅生成，可能不是所需画幅";
+  if (!choice.imageRatios.includes(ratio)) return ratio ? `所选画幅 ${ratio} 不在当前视频模型支持的列表中，将按模型默认画幅生成` : "未选择画幅，将按模型默认画幅生成";
+  return "";
+}
 function newVideoTask(task: ReturnType<typeof prepareVideoRequest>["task"]): ShotVideoTask {
   return { ...task, taskId: crypto.randomUUID(), state: "pending", createdAt: new Date().toISOString() };
 }
@@ -2708,6 +2714,8 @@ async function generateShotVideo(shotId: string) {
   busy.value = true; error.value = ""; progress.value = "正在生成分镜视频…";
   try {
     const { request, task } = prepareVideoRequest(directory, shot, choice);
+    const notice = ratioNotice(choice, videoSettings.value.ratio);
+    if (notice) ElMessage.warning(notice);
     const cancellation = videoBatch = new VideoBatchCancellation(id => ai.cancelMedia(directory, id));
     try {
       const failure = await runShotVideo({ episodeId: episode.id, shotId, request, task: newVideoTask(task) }, cancellation, videoWriter(directory, seriesPath));
@@ -4073,6 +4081,8 @@ async function startAutoProduction() {
   if (!selectedVideoModel) { ElMessage.error("请先选择视频大模型"); return; }
   if (episodeTitle.value !== initial.title || episodeScript.value !== initial.script || sceneEditsDirty() || shotEditsDirty() || JSON.stringify(assetDrafts.value) !== JSON.stringify(current.assets ?? [])) { ElMessage.warning("请先保存当前分集和资产的修改"); return; }
   const choice = autoGenerateVideos.value ? selectedVideoModel : undefined;
+  const notice = choice ? ratioNotice(choice, autoVideoSettings.value.ratio) : "";
+  if (notice) ElMessage.warning(notice);
   const episodes = orderedEpisodes.value.filter(item => item.number >= initial.number);
   const config = { visualStyle, textModel: autoModelKey.value, imageModel: autoImageSettings.value.model, fallbackImageModel: autoFallbackImageSettings.value.model, imageRatio: autoImageSettings.value.ratio, videoModel: autoVideoSettings.value.model, videoResolution: autoVideoSettings.value.resolution, videoRatio: autoVideoSettings.value.ratio, generateVideos: !!choice, videoConcurrency: autoVideoConcurrency.value ?? 2 };
   const seriesPath = activeSeriesPath.value;
@@ -4293,6 +4303,8 @@ async function generateSelectedVideos(allEpisodes?: { choice: NodeMediaModel; se
     }
   }
   const { ready: requests, skipped } = planVideoBatch(directory, episodes, choice, allEpisodes ? undefined : new Set(selectedShotIds.value), allEpisodes?.settings);
+  const notice = requests.length ? ratioNotice(choice, (allEpisodes?.settings ?? videoSettings.value).ratio) : "";
+  if (notice) ElMessage.warning(notice);
   if (!requests.length) {
     const hasPendingTasks = allEpisodes && episodes.some(item => item.shots?.some(shot => shot.videoTask?.state === "pending"));
     if (allEpisodes && !skipped.length && !hasPendingTasks) {
