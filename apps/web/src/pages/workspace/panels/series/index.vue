@@ -3322,10 +3322,20 @@ async function syncEpisodeText(directory: string, episodeId: string, canvas: Can
   const initial = project.value?.episodes.find(item => item.id === episodeId);
   if (!initial || initial.canvasPath !== canvas.id) throw new Error("当前画布与本集不一致，请重新选择分集");
   let previousSceneNode = "";
+  const currentKeys = new Set(episodeTextItems(initial).map(item => item.key));
   for (const [index, item] of episodeTextItems(initial).filter(item => includeScript || item.key !== "script").entries()) {
     if (workspace.project?.directory !== directory || project.value?.episodes.find(item => item.id === episodeId)?.canvasPath !== canvas.id) throw new Error("分集画布或工作区已切换，请重新同步");
     let bindings = project.value?.episodes.find(episode => episode.id === episodeId)?.canvasTextNodes ?? [];
     let binding = bindings.find(entry => entry.key === item.key);
+    // 重新生成分场后分场 ID 全部更换；按顺序复用旧分场的文本节点，避免新节点叠在旧节点上。多出的旧节点保留原绑定，供以后复用。
+    const orphan = binding || item.key === "script" ? undefined : bindings.find(entry => entry.key !== "script" && !currentKeys.has(entry.key));
+    if (orphan) {
+      binding = { ...orphan, key: item.key };
+      bindings = bindings.map(entry => entry === orphan ? binding! : entry);
+      if (!project.value) throw new Error("工作区已关闭");
+      await persistRecoverable(setEpisodeCanvasTextNodes(project.value, episodeId, bindings), directory);
+      await canvas.call({ name: "renameNodes", args: { renames: [{ nodeId: binding.nodeId, label: item.label }] } });
+    }
     if (binding) reconcilePendingCanvasNode(directory, episodeId, canvas.id, "text", item.key, binding.nodeId);
     if (!binding) {
       const pending = await recoverableCanvasNode(directory, episodeId, canvas, "text", item.key, { type: "remote-textNode", position: { x: -800, y: index * 260 }, label: item.label });
