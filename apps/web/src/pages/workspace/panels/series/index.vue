@@ -3959,6 +3959,13 @@ function openAutoProductionDialog() {
 
 async function startAutoProduction() {
   await flushSceneSave();
+  const nextStyle = autoVisualStyle.value.trim(), previousStyle = project.value?.visualStyle?.trim();
+  if (nextStyle && previousStyle && nextStyle !== previousStyle && project.value?.assets?.length) {
+    const ok = await ElMessageBox.confirm(`项目已有资产按「${previousStyle}」设定。改为「${nextStyle}」后，之后提取的资产和生成的分镜使用新风格，已有资产设定和图片不会自动更新，前后画风可能不一致。是否继续？`, "更换视频风格", {
+      type: "warning", confirmButtonText: "继续", cancelButtonText: "取消",
+    }).then(() => true, () => false);
+    if (!ok) return;
+  }
   const directory = workspace.project?.directory, current = project.value, initial = selectedEpisode.value;
   if (!directory || !current || !initial) { ElMessage.warning("请先打开包含分集的剧集项目"); return; }
   if (busy.value || autoRunning.value) { ElMessage.warning("当前有任务正在处理"); return; }
