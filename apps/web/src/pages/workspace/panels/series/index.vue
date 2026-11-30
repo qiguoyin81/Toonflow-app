@@ -299,7 +299,7 @@
           <div class="assetModels">
             <el-select v-model="imageSettings.model" aria-label="图片模型" placeholder="选择图片模型" :disabled="busy"><el-option v-for="item in imageModels" :key="getNodeModelKey(item)" :label="item.label" :value="getNodeModelKey(item)" /></el-select>
             <el-select v-if="imageSizes.length > 1" v-model="imageSettings.size" aria-label="图片分辨率" placeholder="分辨率" :disabled="busy"><el-option v-for="size in imageSizes" :key="size" :label="size" :value="size" /></el-select>
-            <el-select v-if="imageRatios.length > 1" v-model="imageSettings.ratio" aria-label="图片比例" placeholder="画面比例" :disabled="busy"><el-option v-for="ratio in imageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select>
+            <el-select v-if="imageRatios.length > 1" v-model="imageSettings.ratio" aria-label="图片比例" title="兜底比例：角色、场景、道具会按类型自动选用合适比例，模型没有对应比例时使用这里的比例" placeholder="画面比例" :disabled="busy"><el-option v-for="ratio in imageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select>
             <el-button type="primary" title="生成当前分类中缺图的资产" :loading="assetBatchRunning" :disabled="busy || !imageModel" @click="generateAssetBatch()">全部生成</el-button>
             <label>并发 <el-input-number v-model="assetBatchConcurrency" aria-label="生成并发数" controlsPosition="right" :min="1" :max="10" :precision="0" :disabled="busy" /></label>
             <el-button :icon="IconPlus" :disabled="busy || !selectedEpisode" @click="addManualAsset">新增</el-button>
@@ -358,7 +358,7 @@
             <div class="assetModels assetDetailModels">
               <el-select v-model="imageSettings.model" aria-label="生图模型" placeholder="选择生图模型" filterable :disabled="busy"><el-option v-for="item in imageModels" :key="getNodeModelKey(item)" :label="item.label" :value="getNodeModelKey(item)" /></el-select>
               <el-select v-if="imageSizes.length > 1" v-model="imageSettings.size" aria-label="生图分辨率" placeholder="分辨率" :disabled="busy"><el-option v-for="size in imageSizes" :key="size" :label="size" :value="size" /></el-select>
-              <el-select v-if="imageRatios.length > 1" v-model="imageSettings.ratio" aria-label="生图画面比例" placeholder="画面比例" :disabled="busy"><el-option v-for="ratio in imageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select>
+              <el-select v-if="imageRatios.length > 1" v-model="imageSettings.ratio" aria-label="生图画面比例" title="兜底比例：角色、场景、道具会按类型自动选用合适比例，模型没有对应比例时使用这里的比例" placeholder="画面比例" :disabled="busy"><el-option v-for="ratio in imageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select>
             </div>
             <div class="assetActions">
               <el-button type="primary" :loading="generatingAssetIds.has(asset.id)" :disabled="busy || !imageModel || asset.imageTask?.state === 'pending'" @click="generateAssetImage(asset.id)">{{ generatingAssetIds.has(asset.id) ? '生成中…' : asset.images.length ? '重新生成' : '生成图片' }}</el-button>
@@ -429,7 +429,7 @@
         <label>文本大模型 <el-select v-model="autoModelKey" placeholder="选择语言模型"><el-option v-for="item in modelChoices" :key="item.value" :label="item.label" :value="item.value" /></el-select></label>
         <label>生图模型 <el-select v-model="autoImageSettings.model" placeholder="选择图片模型"><el-option v-for="item in imageModels" :key="getNodeModelKey(item)" :value="getNodeModelKey(item)" :label="item.label" /></el-select></label>
         <label>备用生图模型 <el-select v-model="autoFallbackImageSettings.model" clearable placeholder="不使用备用模型"><el-option v-for="item in imageModels.filter(value => getNodeModelKey(value) !== autoImageSettings.model)" :key="getNodeModelKey(item)" :value="getNodeModelKey(item)" :label="item.label" /></el-select></label>
-        <label>资产图片比例 <el-select v-if="autoImageRatios.length" v-model="autoImageSettings.ratio"><el-option v-for="ratio in autoImageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select><span v-else>跟随生图模型默认比例</span></label>
+        <label title="角色、场景、道具会按类型自动选用合适比例；模型没有对应比例时使用这里的比例">资产图片兜底比例 <el-select v-if="autoImageRatios.length" v-model="autoImageSettings.ratio"><el-option v-for="ratio in autoImageRatios" :key="ratio" :label="ratio" :value="ratio" /></el-select><span v-else>跟随生图模型默认比例</span></label>
         <label>视频模型 <el-select v-model="autoVideoSettings.model" placeholder="选择视频模型"><el-option v-for="item in videoModelOptions" :key="getNodeModelKey(item)" :value="getNodeModelKey(item)" :label="videoModelLabel(item)" /></el-select></label>
         <label v-if="autoVideoResolutions.length">视频分辨率 <el-select v-model="autoVideoSettings.resolution"><el-option v-for="item in autoVideoResolutions" :key="item" :value="item" :label="item" /></el-select></label>
         <label v-if="autoVideoRatios.length">视频比例 <el-select v-model="autoVideoSettings.ratio"><el-option v-for="item in autoVideoRatios" :key="item" :value="item" :label="item" /></el-select></label>
@@ -539,7 +539,7 @@ import { optimizeScriptText } from "./scriptOptimization";
 import { analyzeSourceVideo, formatSourceDialogue, reaVideoSceneBatchSchema, reconcileSourceDialogue, reverseScenePrompt, transcribeSourceDialogue } from "./reaVideo";
 import { availableStage, stageOrder, type SeriesStage } from "./seriesStage";
 import { validatePromptTranslation } from "./promptTranslation";
-import { assetImagePrompt, VideoBatchCancellation } from "./seriesParity";
+import { assetImagePrompt, assetImageRatio, assetLayout, VideoBatchCancellation } from "./seriesParity";
 import { routeComfyBatch, selectComfyServers, collapseComfyModels } from "./comfyBatchRouter";
 import { computed, inject, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { IconDownload, IconEdit, IconLoader2, IconMicrophone, IconPlayerStop, IconPlus, IconTrash, IconUpload, IconVolume, IconWand } from "@tabler/icons-vue";
@@ -2152,7 +2152,7 @@ async function generateAssetImage(id: string) {
   const identity = getNodeModelIdentity(choice);
   if (visualStyleDraft.value.trim() !== (current.visualStyle ?? "").trim()) { error.value = "请先保存全剧视觉风格"; return; }
   const prompt = assetImagePrompt(asset.kind, current.visualStyleSpec ?? current.visualStyle ?? "", asset.prompt);
-  const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, size: imageSettings.value.size, ratio: imageSettings.value.ratio, other: { ...imageSettings.value.other } };
+  const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, size: imageSettings.value.size, ratio: assetImageRatio(asset.kind, choice.imageRatios, imageSettings.value.ratio, videoSettings.value.ratio), other: { ...imageSettings.value.other } };
   busy.value = true; error.value = ""; progress.value = "正在生成资产图片…";
   try {
     const task: AssetImageTask = { taskId: crypto.randomUUID(), state: "pending", ...identity, prompt: request.prompt, size: request.size, ratio: request.ratio, createdAt: new Date().toISOString() };
@@ -2208,7 +2208,7 @@ async function generateDerivativeBatch(episodeId: string, fallback: boolean, sig
       if (!base) { failures.push({ message: `「${asset.name}（${name}）」原资产图未采用，无法生成衍生图` }); continue; }
       progress.value = `正在生成衍生图：${asset.name} · ${name}`;
       const identity = getNodeModelIdentity(choice), prompt = derivativeImagePrompt(current, asset, name);
-      const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: settings.size, ratio, other: { ...settings.other } };
+      const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: settings.size, ratio: assetImageRatio(asset.kind, choice.imageRatios, ratio, autoVideoSettings.value.ratio), other: { ...settings.other } };
       const created: AssetImageTask = { taskId: crypto.randomUUID(), state: "pending", ...identity, prompt, size: request.size, ratio: request.ratio, createdAt: new Date().toISOString() };
       if (!project.value) throw new Error("工作区已关闭");
       await persist(updateDerivativeImage(project.value, asset.id, name, item => ({ ...item, imageTask: created })), directory);
@@ -2247,7 +2247,7 @@ async function generateDerivativeImage(id: string, name: string) {
   if (asset.derivativeImages?.find(item => item.name === name)?.imageTask?.state === "pending") { error.value = "该衍生项已有待核查任务"; return; }
   const identity = getNodeModelIdentity(choice);
   const prompt = derivativeImagePrompt(current, asset, name);
-  const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: imageSettings.value.size, ratio: imageSettings.value.ratio, other: { ...imageSettings.value.other } };
+  const request = { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, images: [{ path: base.path, mimeType: base.mimeType }], size: imageSettings.value.size, ratio: assetImageRatio(asset.kind, choice.imageRatios, imageSettings.value.ratio, videoSettings.value.ratio), other: { ...imageSettings.value.other } };
   busy.value = true; error.value = ""; progress.value = "正在查询衍生图片费用…";
   try {
     const estimate = choice.supportsPrice ? await ai.getMediaPrice({ ...request, mediaType: "image" }).catch(() => null) : null;
@@ -2355,9 +2355,10 @@ async function generateAssetBatch(autoEpisodeId?: string, fallback = false, sign
     : (fallback ? fallbackImageSettings.value : imageSettings.value);
   const identity = getNodeModelIdentity(choice), size = settings.size, other = { ...settings.other };
   const autoRatio = autoImageSettings.value.ratio;
-  const ratio = autoEpisodeId && fallback && choice.imageRatios?.includes(autoRatio) ? autoRatio : settings.ratio;
+  const fallbackRatio = autoEpisodeId && fallback && choice.imageRatios?.includes(autoRatio) ? autoRatio : settings.ratio;
   const requests = assets.map(asset => {
     const prompt = assetImagePrompt(asset.kind, current.visualStyleSpec ?? current.visualStyle ?? "", asset.prompt);
+    const ratio = assetImageRatio(asset.kind, choice.imageRatios, fallbackRatio, autoEpisodeId ? autoVideoSettings.value.ratio : videoSettings.value.ratio);
     return { asset, request: { directory, ...identity, prompt, outputDirectory: seriesAssetDirectory, size, ratio, other }, task: { taskId: crypto.randomUUID(), state: "pending" as const, ...identity, prompt, size, ratio, createdAt: new Date().toISOString() } satisfies AssetImageTask };
   });
   busy.value = true; assetBatchRunning.value = true; error.value = "";

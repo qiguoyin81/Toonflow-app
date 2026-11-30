@@ -3,6 +3,21 @@ const layouts = {
   scene: "单幅空间主视图，平视或能清楚交代布局的视角，主体结构清楚；无人、无人影或人体轮廓，不拼成多视图，不加画外叠字。",
   prop: "独立静物展示，结构对应、完整入画；无人、无手、无佩戴或握持动作。简洁背景与真实承载面，柔和光照与接触投影，关键细节清楚不被景深虚化，不加标签水印。",
 };
+export function assetLayout(kind: keyof typeof layouts) { return layouts[kind]; }
+
+// 角色设定图要横排四个视角，宜用横幅；场景跟随视频画幅；道具接近方形。模型未声明比例或没有合适比例时用页面选择的比例兜底。
+export function assetImageRatio(kind: keyof typeof layouts, ratios: readonly string[] | undefined, fallback: string, videoRatio?: string) {
+  if (!ratios?.length) return fallback;
+  const shape = (ratio: string) => { const [width, height] = ratio.split(/[:：x×]/).map(Number); return width! > 0 && height! > 0 ? width! / height! : NaN; };
+  if (kind === "character") {
+    const preferred = ["16:9", "21:9", "2:1", "3:2"].find(ratio => ratios.includes(ratio));
+    const widest = [...ratios].filter(ratio => shape(ratio) > 1.2).sort((a, b) => shape(b) - shape(a))[0];
+    return preferred ?? widest ?? fallback;
+  }
+  if (kind === "scene") return videoRatio && ratios.includes(videoRatio) ? videoRatio : fallback;
+  return ["1:1", "4:3", "3:4"].find(ratio => ratios.includes(ratio)) ?? fallback;
+}
+
 export function assetImagePrompt(kind: keyof typeof layouts, style: string, prompt: string) {
   return [prompt.trim(), layouts[kind], style.trim()].filter(Boolean).join("\n\n");
 }
