@@ -47,7 +47,7 @@ export function boardShotOutline(prompt: string, dialogue = "") {
   const outline = shots.map(shot => {
     const text = shot.body.join("\n");
     const lines = speeches.filter(item => item.speech && !placed.has(item.line) && compact(text).includes(item.speech)).map(item => (placed.add(item.line), item.line));
-    return { label: shot.label, seconds: shot.seconds, summary: shot.summary, size: shotSizes.find(name => text.includes(name)),
+    return { label: shot.label, seconds: shot.seconds, summary: shot.summary, detail: text.trim(), size: shotSizes.find(name => text.includes(name)),
       moves: cameraMoves.filter(([pattern]) => pattern.test(text)).map(([, name]) => name).slice(0, 2), lines };
   });
   return { shots: outline, unplaced: speeches.filter(item => !placed.has(item.line)).map(item => item.line) };

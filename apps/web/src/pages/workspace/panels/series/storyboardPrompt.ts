@@ -100,6 +100,19 @@ export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAss
   ].filter(Boolean).join("\n\n");
 }
 
+// 分镜图每镜一张竖幅线稿，提示词由代码按镜头解析结果拼出，不再调用语言模型。
+export function storyboardPanelPrompt(panel: { summary: string; detail: string; size?: string; moves: string[] }, cast: { name: string; kind: string }[]) {
+  const names = (kind: string) => cast.filter(item => item.kind === kind).map(item => item.name).join("、");
+  return [
+    "黑白铅笔线稿分镜图，单格画面。只用简洁线条勾出人物、空间和道具的轮廓与明暗大关系，不上色、不做写实渲染；画面中不出现文字、边框、对白气泡或水印。",
+    `景别：${panel.size ?? "按画面内容确定"}。${panel.moves.length ? `运镜：${panel.moves.join("、")}，用构图或运动箭头示意。` : ""}`,
+    `画面：${panel.summary}。`,
+    panel.detail && `本镜说明：${panel.detail.replace(/\s+/g, " ").slice(0, 600)}`,
+    [names("character") && `人物：${names("character")}`, names("scene") && `场景：${names("scene")}`, names("prop") && `道具：${names("prop")}`].filter(Boolean).join("；"),
+    cast.length ? "参考图只用于保持人物外形、发型、服装轮廓与场景布局一致，全部转为线稿表现，不照搬参考图的色彩与质感。" : "",
+  ].filter(Boolean).join("\n");
+}
+
 export function boardPerformanceContext(shot: SeriesShot, scenes: SeriesScene[], script: string) {
   const matches = scenes.filter(scene => scene.title === shot.scene);
   const scene = matches.length === 1 ? matches[0] : undefined;
