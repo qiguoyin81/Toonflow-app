@@ -87,6 +87,7 @@ export type NodeAiRequest = {
 export type NodeAiResult = {
   text: string;
   reasoning?: string;
+  truncated?: boolean;
 };
 export type NodeAiEvent = { type: "text" | "reasoning"; delta: string }
   | { type: "usage"; input: number; output: number }
@@ -503,7 +504,7 @@ export function useNodeAi(options: { onModelsChanged?: () => unknown } = {}) {
     if (message.content.some(part => part.type === "toolCall")) throw new Error("AI 已达到 40 轮调用上限，请缩小任务后重试");
     const text = message.content.filter(part => part.type === "text").map(part => part.text).join("");
     const reasoning = message.content.filter(part => part.type === "thinking").map(part => part.thinking).join("");
-    return { text, ...(reasoning ? { reasoning } : {}) };
+    return { text, ...(reasoning ? { reasoning } : {}), ...(message.stopReason === "length" ? { truncated: true } : {}) };
   }
 
   return { getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, generate };

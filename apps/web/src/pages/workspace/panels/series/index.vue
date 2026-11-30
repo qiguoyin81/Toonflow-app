@@ -1696,6 +1696,7 @@ async function generateScenes(signal?: AbortSignal, textChoice?: SeriesLanguageM
       void nextTick(() => { if (sceneProgressBody.value) sceneProgressBody.value.scrollTop = sceneProgressBody.value.scrollHeight; });
     } });
     signal?.throwIfAborted();
+    if (result.truncated) { sceneProgressState.value = "failed"; throw new Error("模型输出达到上限，分场不完整，未保存。请缩短本集剧本或改用输出上限更高的模型后重试"); }
     if (streamStarted) sceneProgressState.value = "done";
     const scenesFromModel = parseSceneOutput(result.text);
     generated = scenesFromModel;
