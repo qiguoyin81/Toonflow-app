@@ -65,11 +65,16 @@ timing：逐镜秒数、总时长一致，优化没有拆并镜头或改秒数�
 每项 issues 写明具体板号、来源原句、成稿对应原句（遗漏则注明遗漏）及问题。所有板必须各有一项结果，board 使用输入中的编号。无问题五项均 true 且 issues 为空；有问题对应项 false。只输出完整 JSON 数组：
 [{"board":1,"dialogue":true,"performance":true,"continuity":true,"references":true,"timing":true,"issues":[]}]`;
 
-export function validateStoryboardReview(text: string, boardNumbers: number[]) {
+// 返回有问题的板及其问题；结果不完整时报错，由调用方决定是拦截保存还是标记待复核。
+export function readStoryboardReview(text: string, boardNumbers: number[]) {
   const result = z.array(z.object({ board: z.number().int(), dialogue: z.boolean(), performance: z.boolean(),
     continuity: z.boolean(), references: z.boolean(), timing: z.boolean(), issues: z.array(z.string().trim().min(1)) }).strict()).safeParse(readStoryboardJson(text));
   if (!result.success || result.data.length !== boardNumbers.length || new Set(result.data.map(item => item.board)).size !== boardNumbers.length
     || result.data.some(item => !boardNumbers.includes(item.board))) throw new Error("保存前核对结果不完整，未覆盖全部待保存分镜，原内容保留");
   const failures = result.data.filter(item => !item.dialogue || !item.performance || !item.continuity || !item.references || !item.timing || item.issues.length);
-  if (failures.length) throw new Error(`保存前核对未通过，原内容保留：${failures.map(item => `板 ${item.board}：${item.issues.join("；") || "核对未通过，请检查原稿与成稿"}`).join("\n")}`);
+  return new Map(failures.map(item => [item.board, item.issues.length ? item.issues : ["核对未通过，请检查原稿与成稿"]]));
+}
+
+export function reviewFailureMessage(issues: Map<number, string[]>) {
+  return `保存前核对未通过，原内容保留：${[...issues].map(([board, list]) => `板 ${board}：${list.join("；")}`).join("\n")}`;
 }

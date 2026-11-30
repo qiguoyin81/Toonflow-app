@@ -173,6 +173,7 @@
             <div class="videoShotRow" :class="{ hasVideo: !!preview }">
               <el-checkbox :model-value="videoPageSelection.includes(shot.id)" :disabled="busy || !!sourceVideoBoardMap.get(shot.id)?.source.taskId" :aria-label="`选择第 ${index + 1} 板`" @update:model-value="selectVideoBoard(shot.id, $event === true)" />
               <div class="videoShotSummary"><strong :title="shot.boardTitle">板 {{ index + 1 }} · {{ legacySourceProduction ? shot.duration : Math.max(1, Math.round(shot.duration)) }}s{{ shot.videoPrompt || sourceVideoBoardMap.get(shot.id)?.source.optimizedPrompt ? " · 已优化" : "" }}</strong><p>{{ shot.videoPrompt ? canvasPrompt(shot) : shot.description || '尚未填写画面和动作' }}</p></div>
+              <small v-if="shot.reviewIssues?.length" class="videoShotFailure" :title="shot.reviewIssues.join('；')">待复核</small>
               <div class="videoShotActions">
                 <el-button size="small" title="编辑视频提示词" :disabled="busy" @click="openPromptDrawer(shot.id)"><IconEdit :size="15" /> 提示词</el-button>
                 <el-button size="small" title="从画布视频节点提取提示词" :loading="pullingBoardPrompts" :disabled="busy || !shot.canvas" @click="pullCanvasPrompts(shot.id)"><IconDownload :size="15" /> 提取</el-button>
@@ -195,6 +196,7 @@
             </div>
             <div v-if="!legacySourceProduction" :id="`seriesVideoEditor-${shot.id}`" v-show="expandedShotId === shot.id" class="videoShotEditor">
               <div class="videoShotEditorHeader"><strong>编辑分镜</strong><el-button text size="small" @click="expandedShotId = ''">收起</el-button></div>
+              <div v-if="shot.reviewIssues?.length" class="videoEditorActions"><span>保存前核对发现的问题：{{ shot.reviewIssues.join('；') }}</span><el-button size="small" :disabled="busy" @click="shot.reviewIssues = undefined">标记已复核</el-button></div>
               <label>场景 <el-input v-model="shot.scene" placeholder="场景" aria-label="场景" :disabled="busy" /></label>
               <label>画面和动作 <el-input v-model="shot.description" type="textarea" :rows="3" placeholder="画面和动作" aria-label="画面和动作" :disabled="busy" /></label>
               <label>对白或声音 <el-input v-model="shot.dialogue" type="textarea" :rows="2" placeholder="对白或声音" aria-label="对白或声音" :disabled="busy" /></label>
@@ -447,7 +449,7 @@
 import { stylePrompt, assetPrompt, normalizeAssets, parseStyleRecommendations, styleRecommendPrompt } from "./stylePrompts";
 import { boardPromptForCanvasSync, referenceImage, shotReferencePrompt, shotReferences, shotVoiceAssets, validateBoardReferences } from "./shotReferences";
 import { boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
-import { readStoryboardJson, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt, validateStoryboardReview } from "./storyboardValidation";
+import { readStoryboardJson, readStoryboardReview, reviewFailureMessage, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt } from "./storyboardValidation";
 import { parseSceneOutput, readModelJsonList, scenePrompt } from "./scenePrompt";
 import { optimizeScriptText } from "./scriptOptimization";
 import { analyzeSourceVideo, formatSourceDialogue, reaVideoSceneBatchSchema, reconcileSourceDialogue, reverseScenePrompt, transcribeSourceDialogue } from "./reaVideo";
@@ -2392,7 +2394,7 @@ async function syncAssetCanvases(id: string, retrying = false) {
 function episodeAssets(current: SeriesProject, episodeId: string) {
   return (current.assets ?? []).filter(asset => !asset.episodeIds?.length || asset.episodeIds.includes(episodeId));
 }
-async function reviewStoryboard(choice: SeriesLanguageModel, basis: string, candidates: { board: number; scene: string; duration: number; dialogue: string; prompt: string; original?: string }[], cancelSignal?: AbortSignal) {
+async function reviewStoryboard(choice: SeriesLanguageModel, basis: string, candidates: { board: number; scene: string; duration: number; dialogue: string; prompt: string; original?: string }[], cancelSignal?: AbortSignal, strict = true) {
   const signal = AbortSignal.any([boardPromptLifetime.signal, AbortSignal.timeout(600000), ...(cancelSignal ? [cancelSignal] : [])]);
   sceneProgressTitle.value = "分镜保存前核对";
   sceneProgressText.value = "正在核对台词、情绪与停顿、人物位置、素材编号和时长…\n";
@@ -2408,8 +2410,10 @@ async function reviewStoryboard(choice: SeriesLanguageModel, basis: string, cand
       },
     });
     signal.throwIfAborted();
-    validateStoryboardReview(result.text, candidates.map(item => item.board));
-    sceneProgressText.value += "\n核对通过，正在保存。";
+    const issues = readStoryboardReview(result.text, candidates.map(item => item.board));
+    if (strict && issues.size) throw new Error(reviewFailureMessage(issues));
+    sceneProgressText.value += issues.size ? `\n核对发现 ${issues.size} 板有问题，已标记待复核，正在保存。` : "\n核对通过，正在保存。";
+    return issues;
   } catch (cause) {
     sceneProgressState.value = signal.aborted ? "stopped" : "failed";
     sceneProgressText.value += `\n${cause instanceof Error ? cause.message : "核对未完成，原内容保留"}`;
@@ -2421,6 +2425,7 @@ async function generateScriptStoryboard(signal?: AbortSignal, textChoice?: Serie
   if (!episode || episode.shots?.length || busy.value) return;
   let streamStarted = false;
   let usage = "";
+  let flaggedBoards = 0;
   await runChange("AI 正在生成分镜草稿…", async current => {
     if (!episode.scenes?.length) throw new Error("请先生成分场大纲");
     if (episodeTitle.value !== episode.title || episodeScript.value !== episode.script || sceneEditsDirty()) {
@@ -2462,13 +2467,24 @@ async function generateScriptStoryboard(signal?: AbortSignal, textChoice?: Serie
     if (current !== project.value || selectedId.value !== episode.id) throw new Error("项目已变化，请重新打开本集");
     const rows = readStoryboardJson(result.text);
     if (!Array.isArray(rows)) throw new Error("分镜结果必须为完整列表，未保存");
-    const generated = parseStoryboard(normalizeOriginalBoards(rows, scenes.length), scenes, assets);
+    let generated = parseStoryboard(normalizeOriginalBoards(rows, scenes.length), scenes, assets);
     for (const [index, shot] of generated.entries()) {
       try { validateBoardDuration(shot.duration, durations); validateBoardPrompt(shot.description, shot.duration, shot.dialogue); }
       catch (cause) { throw new Error(`板 ${index + 1}：${cause instanceof Error ? cause.message : "分镜核对失败"}`); }
     }
-    await reviewStoryboard(choice, basis, generated.map((shot, index) => ({ board: index + 1, scene: shot.scene, duration: shot.duration, dialogue: shot.dialogue, prompt: shot.description })), signal);
+    // 整集结果不因个别板核对未通过而作废：有问题的板标记待复核，核对未完成时全部标记。
+    let issues: Map<number, string[]>;
+    try {
+      issues = await reviewStoryboard(choice, basis, generated.map((shot, index) => ({ board: index + 1, scene: shot.scene, duration: shot.duration, dialogue: shot.dialogue, prompt: shot.description })), signal, false);
+    } catch (cause) {
+      signal?.throwIfAborted();
+      if (boardPromptLifetime.signal.aborted) throw cause;
+      const reason = `保存前核对未完成：${(cause instanceof Error ? cause.message : "未知原因").replace(/，?原内容保留/, "")}`;
+      issues = new Map(generated.map((_, index) => [index + 1, [reason]]));
+    }
     signal?.throwIfAborted();
+    flaggedBoards = issues.size;
+    generated = generated.map((shot, index) => issues.has(index + 1) ? { ...shot, reviewIssues: issues.get(index + 1) } : shot);
     if (current !== project.value || selectedId.value !== episode.id) throw new Error("项目已变化，核对结果未保存，请重新打开本集");
     // The original saves the board draft first. Its independent canvas sync creates the nodes.
     deferredScriptBoardEpisodes.add(episode.id);
@@ -2478,7 +2494,8 @@ async function generateScriptStoryboard(signal?: AbortSignal, textChoice?: Serie
   if (error.value) { sceneProgressState.value = "failed"; sceneProgressText.value += `\n${error.value}`; deferredScriptBoardEpisodes.delete(episode.id); ElMessage.error(error.value); return; }
   sceneProgressState.value = "done";
   refreshShots(episode.id);
-  ElMessage.success(`已生成 ${shots.value.length} 块分镜板`);
+  if (flaggedBoards) ElMessage.warning(`已生成 ${shots.value.length} 块分镜板，其中 ${flaggedBoards} 块核对发现问题，已标记待复核`);
+  else ElMessage.success(`已生成 ${shots.value.length} 块分镜板`);
 }
 
 async function generateStoryboard(enteringProduction = false) {
@@ -4141,7 +4158,8 @@ async function startAutoProduction() {
       });
       if (!latestEpisode()?.shots?.length) await step(item.number, "生成分镜板", () => generateScriptStoryboard(signal, textChoice, { model: selectedVideoModel, resolution: config.videoResolution, ratio: config.videoRatio }));
       if (!latestEpisode()?.shotsConfirmed) await step(item.number, "确认分镜", () => saveShots(true));
-      for (const shot of latestEpisode()?.shots ?? []) {
+      for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
+        if (shot.reviewIssues?.length) { videoErrors.push(`第 ${item.number} 集 · 板 ${index + 1}：保存前核对发现问题，已跳过，请复核后手动生成`); continue; }
         if (shot.videoPrompt?.trim()) continue;
         await step(item.number, "优化视频提示词", () => optimizeVideoPrompts(shot.id, true, signal, textChoice));
         queueVideo(item.id, shot.id);
@@ -4151,6 +4169,7 @@ async function startAutoProduction() {
       if (latestEpisode()?.shots?.some(shot => shot.assetRefs?.length)) await step(item.number, "同步资产", syncAssetsToCanvas);
       if (!choice) continue;
       for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
+        if (shot.reviewIssues?.length) continue;
         if (shot.videoTask?.state === "pending" && !queued.has(`${item.id}:${shot.id}`)) await step(item.number, "核查视频任务", async () => {
           try { await reconcileShotTask(item.id, shot.id, directory, true); }
           catch (cause) { videoErrors.push(`第 ${item.number} 集 · 板 ${index + 1}：${cause instanceof Error ? cause.message : "视频任务待核查"}`); }
