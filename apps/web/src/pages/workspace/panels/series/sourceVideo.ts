@@ -27,8 +27,12 @@ export function replacementDurations(model: Pick<NodeMediaModel, "durationResolu
   return options[0];
 }
 
+export function isH3Model(model: { modelId: string; label: string } | undefined) {
+  return !!model && /minimax[\s._-]*h3/i.test([model.modelId, model.label].join(" "));
+}
+
 export function sourceVideoModel(model: NodeMediaModel) {
-  return /minimax[\s._-]*h3/i.test([model.modelId, model.label].join(" "))
+  return isH3Model(model)
     && model.mode?.some(mode => Array.isArray(mode) && mode.some(item => item.startsWith("videoReference:"))
       && mode.some(item => item.startsWith("imageReference:")));
 }

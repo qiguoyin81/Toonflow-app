@@ -139,7 +139,7 @@
           <label>分辨率 <el-select size="small" v-model="videoSettings.resolution" placeholder="选择分辨率" aria-label="分辨率" :disabled="busy || !videoResolutions.length" @change="queueVideoConfigSave"><el-option v-for="resolution in videoResolutions" :key="resolution" :value="resolution" :label="resolution" /></el-select></label>
           <label class="ratioSelect">画面比例 <el-select size="small" v-model="videoSettings.ratio" placeholder="请选择" aria-label="画面比例" :disabled="busy || !videoRatios.length" @change="queueVideoConfigSave"><el-option v-for="ratio in videoRatios" :key="ratio" :value="ratio" :label="ratio" /></el-select></label>
           <label>并发数 <el-input-number size="small" aria-label="并发数" controls-position="right" :modelValue="legacySourceProduction ? 1 : batchConcurrency" :min="1" :max="maxVideoConcurrency" :precision="0" :disabled="legacySourceProduction || (busy && !batchRunning)" @update:modelValue="batchConcurrency = $event ?? 1" @change="queueVideoConfigSave" /></label>
-          <el-button size="small" :loading="optimizingPrompts" :disabled="busy || !optimizationModel || (legacySourceProduction ? !sourceOptimizationBoards.length : !shots.length)" :title="legacySourceProduction && !sourceOptimizationBoards.length ? '当前没有可优化的原片分镜' : undefined" @click="optimizeVideoPrompts()"><IconWand :size="15" /> 全部优化</el-button>
+          <el-button size="small" :loading="optimizingPrompts" :disabled="busy || !optimizationModel || skipBoardOptimization || (legacySourceProduction ? !sourceOptimizationBoards.length : !shots.length)" :title="skipBoardOptimization ? skipOptimizationTitle : legacySourceProduction && !sourceOptimizationBoards.length ? '当前没有可优化的原片分镜' : undefined" @click="optimizeVideoPrompts()"><IconWand :size="15" /> 全部优化</el-button>
         </div>
         <div class="batchToolbar videoBatch">
           <el-button size="small" :disabled="busy || !shots.length" @click="pullCanvasPrompts()"><IconDownload :size="15" /> 提取画布提示词</el-button>
@@ -177,7 +177,7 @@
               <div class="videoShotActions">
                 <el-button size="small" title="编辑视频提示词" :disabled="busy" @click="openPromptDrawer(shot.id)"><IconEdit :size="15" /> 提示词</el-button>
                 <el-button size="small" title="从画布视频节点提取提示词" :loading="pullingBoardPrompts" :disabled="busy || !shot.canvas" @click="pullCanvasPrompts(shot.id)"><IconDownload :size="15" /> 提取</el-button>
-                <el-button size="small" title="AI 优化提示词" :loading="optimizingBoardId === shot.id" :disabled="busy || !optimizationModel || (legacySourceProduction && !canOptimizeSourceBoard(shot.id))" :aria-label="`优化第 ${index + 1} 板提示词`" @click="optimizeVideoPrompts(shot.id)"><IconWand :size="15" /> 优化</el-button>
+                <el-button size="small" :title="skipBoardOptimization ? skipOptimizationTitle : 'AI 优化提示词'" :loading="optimizingBoardId === shot.id" :disabled="busy || !optimizationModel || skipBoardOptimization || (legacySourceProduction && !canOptimizeSourceBoard(shot.id))" :aria-label="`优化第 ${index + 1} 板提示词`" @click="optimizeVideoPrompts(shot.id)"><IconWand :size="15" /> 优化</el-button>
                 <div class="videoShotStatus">
                   <span class="videoStatus" :class="status.tone">{{ status.label }}</span>
                   <small v-if="status.error" class="videoShotFailure" :title="status.error">{{ status.error }}</small>
@@ -478,7 +478,7 @@ import assetImage from "./assetImage.vue";
 import assetVoice from "./assetVoice.vue";
 import videoPreview from "./videoPreview.vue";
 import sourceVideoPanel from "./sourceVideoPanel.vue";
-import { sourceShotPrompt, sourceVideoModel } from "./sourceVideo";
+import { isH3Model, sourceShotPrompt, sourceVideoModel } from "./sourceVideo";
 import { setEpisodeCanvasTextNodes, currentShotVideo, shotReadyForEpisodeCompletion, recordCanvasVideo, saveShotPrompt, addAssetImage, detachEpisodeAsset, removeSeriesAsset, setAssetVoice, updateDerivativeImage, addShotVideo, completeAssetTask, completeEpisodeExport, completeVideoTask, confirmSplit, createSeriesProject, currentAssetImage, listSeriesProjects, newSeriesProjectPath, episodeExportInputs, importScript, mergeAssets, parseStoryboard, selectAssetImage, selectShotVideo, seriesStorage, setEpisodeCanvas, setEpisodeCanvasAssets, setEpisodeCanvasVoices, setShotCanvas, setPromptSyncPending, setAssetTask, setEpisodeExportTask, setSplitDraft, setVideoTask, setVisualStyle, splitFromMarkers, updateAsset, updateEpisode, type AssetImageTask, type EpisodeExportTask, type SeriesAsset, type SeriesProject, type SeriesProjectEntry, type SeriesScene, type SeriesShot, type ShotVideoTask } from "./seriesProject";
 
 const workspace = useWorkspaceStore();
@@ -729,6 +729,9 @@ type VideoSettings = { model: string; other: Record<string, unknown>; mode: stri
 const videoSettings = ref<VideoSettings>({ model: "", other: {}, mode: "", ratio: "9:16", resolution: "" });
 const videoKey = computed({ get: () => videoSettings.value.model, set: value => { videoSettings.value.model = value; } });
 const videoModel = useNodeModelSelection(videoModels, videoKey);
+// 优化只负责把分镜稿转换为 H3 格式；其他视频模型直接使用分镜稿提交。
+const skipBoardOptimization = computed(() => !legacySourceProduction.value && !isH3Model(videoModel.value));
+const skipOptimizationTitle = "当前视频模型不是 H3，直接使用分镜稿提交，无需优化";
 function isUnifiedH3(model: NodeMediaModel) {
   return model.providerId === "comfyGroup" && model.modelId === "minimaxH3";
 }
@@ -3040,6 +3043,7 @@ async function optimizeSourceVideoPrompts(shotId?: string) {
 }
 async function optimizeVideoPrompts(shotId?: string, automatic = false, signal?: AbortSignal, textChoice?: SeriesLanguageModel) {
   if (legacySourceProduction.value) return optimizeSourceVideoPrompts(shotId);
+  if (!automatic && skipBoardOptimization.value) { error.value = skipOptimizationTitle; return; }
   const directory = workspace.project?.directory, episode = selectedEpisode.value, choice = automatic ? textChoice : optimizationModel.value;
   if (!directory || !episode || busy.value) return;
   if (!choice) { error.value = "请先选择已授权的语言模型"; return; }
@@ -4163,7 +4167,7 @@ async function startAutoProduction() {
       for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
         if (shot.reviewIssues?.length) { videoErrors.push(`第 ${item.number} 集 · 板 ${index + 1}：保存前核对发现问题，已跳过，请复核后手动生成`); continue; }
         if (shot.videoPrompt?.trim()) continue;
-        await step(item.number, "优化视频提示词", () => optimizeVideoPrompts(shot.id, true, signal, textChoice));
+        if (isH3Model(selectedVideoModel)) await step(item.number, "优化视频提示词", () => optimizeVideoPrompts(shot.id, true, signal, textChoice));
         queueVideo(item.id, shot.id);
       }
       if (!latestEpisode()?.shotsConfirmed) await step(item.number, "确认分镜", () => saveShots(true));
