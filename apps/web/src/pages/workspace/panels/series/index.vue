@@ -1698,7 +1698,7 @@ async function generateScenes(signal?: AbortSignal, textChoice?: SeriesLanguageM
     signal?.throwIfAborted();
     if (result.truncated) { sceneProgressState.value = "failed"; throw new Error("模型输出达到上限，分场不完整，未保存。请缩短本集剧本或改用输出上限更高的模型后重试"); }
     if (streamStarted) sceneProgressState.value = "done";
-    const scenesFromModel = parseSceneOutput(result.text);
+    const scenesFromModel = parseSceneOutput(result.text, episode);
     generated = scenesFromModel;
     return { ...current, episodes: current.episodes.map(item => item.id === episode.id ? { ...item, scenes: scenesFromModel } : item) };
   });
