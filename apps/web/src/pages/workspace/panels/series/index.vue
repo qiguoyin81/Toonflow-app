@@ -2591,6 +2591,15 @@ function setFrameMode(shotId: string, enabled: boolean) {
 }
 const videoModeSchema = z.union([z.enum(["singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", "text"]), z.array(z.templateLiteral([z.enum(["image", "video", "audio"]), "Reference:", z.number()])).min(1).max(3)]);
 function prepareVideoRequest(directory: string, shot: SeriesShot, choice: NodeMediaModel, config = videoSettings.value): { request: NodeVideoRequest; task: Omit<ShotVideoTask, "taskId" | "state" | "createdAt"> } {
+  // 衍生状态缺图或参考状态待确认时，shotReferences 会直接略去该资产；提交前拦截，避免角色在没有参考图时出片。
+  const missing = (shot.assetRefs ?? []).flatMap(ref => {
+    const asset = project.value?.assets?.find(item => item.id === ref.assetId);
+    if (!asset) return [];
+    if (ref.needsReview) return [`「${asset.name}」参考状态待确认`];
+    if (ref.derivative && !asset.derivativeImages?.find(item => item.name === ref.derivative)?.selectedImageId) return [`「${asset.name}（${ref.derivative}）」衍生图尚未采用`];
+    return [];
+  });
+  if (missing.length) throw new Error(`${missing.join("、")}，请先在资产设定中生成并采用，或在本板改用原资产图`);
   const refs = shotReferences(shot, project.value?.assets ?? []);
   const { images: references, voices: voiceReferences } = refs;
   const frames = frameSettings.value[shot.id];
