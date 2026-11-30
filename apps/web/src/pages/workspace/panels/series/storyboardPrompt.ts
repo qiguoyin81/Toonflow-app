@@ -88,8 +88,11 @@ export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAss
     prompt: asset.prompt?.trim() || undefined,
     derivatives: asset.derivatives?.length ? asset.derivatives.map(name => asset.derivativeNotes?.[name] ? `${name}（${asset.derivativeNotes[name]}）` : name) : undefined,
   }));
+  // 分场正文由原文按场截取时，各场【制作说明】之前的部分拼起来就是原剧本，不再重复附上全文。
+  const compact = (text: string) => text.replace(/\s+/g, "");
+  const sliced = !!basis?.script.trim() && compact(scenes.map(scene => scene.script.split("\n\n【制作说明】")[0]!).join("")) === compact(basis.script);
   return [
-    basis && `【生成依据与优先级】原剧本的台词、情绪、重音、停顿、动作先后与明确空间关系必须保留；分场补充制作安排，不能覆盖原文。资产设定锁定身份、服装、场景结构，不把三视图或衍生图要求当成剧情。明确冲突注明待确认，不擅自改戏。\n【本集原剧本】\n${basis.script || "未提供原文"}`,
+    basis && `【生成依据与优先级】原剧本的台词、情绪、重音、停顿、动作先后与明确空间关系必须保留；分场补充制作安排，不能覆盖原文。资产设定锁定身份、服装、场景结构，不把三视图或衍生图要求当成剧情。明确冲突注明待确认，不擅自改戏。\n${sliced ? "各场【制作说明】之前的正文即本集原剧本按场截取的原文，未作改动。" : `【本集原剧本】\n${basis.script || "未提供原文"}`}`,
     basis && `【全剧视觉规范】\n${basis.visualStyleSpec || basis.visualStyle || "遵循原剧本及已确认资产"}\n【生成参数】画幅：${basis.ratio || "未指定"}；分辨率：${basis.resolution || "未指定"}；${basis.durations.length ? `每板 duration 必须从 ${basis.durations.join("、")} 秒中选择（且不超过15秒），各镜合计必须相等。` : "尚无模型时长档位，按剧情设计不超过15秒；后续更换模型不能静默改秒数。"} 时长不够就按动作落点拆板，不加速吞词或缩减原有停顿。`,
     outline,
     catalog.length && `【可用资产清单（@引用名以此为准）】\n${catalog.join("\n")}`,
