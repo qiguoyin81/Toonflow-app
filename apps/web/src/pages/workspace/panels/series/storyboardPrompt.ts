@@ -129,6 +129,17 @@ export function boardAssetContext(shot: SeriesShot, assets: SeriesAsset[], visua
   return `【本板资产与编号依据，只读】\n仅有文字设定，未提供图片像素，不谎称看过参考图。只沿用与本镜相关的身份、服装、空间与道具事实，不搬入生图构图要求。衍生状态以本板所选项为准。以下编号与实际提交顺序相同，相邻板编号不得混用。\n${JSON.stringify({ visualStyle, settings, references: refs.available.map((slot, index) => ({ name: slot.name, kind: slot.kind, ref: index + 1 })), voices: [...refs.voiceLabels].map(([speaker, assetId]) => ({ speaker, ref: refs.available.findIndex(slot => slot.assetId === assetId && slot.kind === "audio") + 1 })) })}`;
 }
 
+// 单板重写沿用整集分镜的系统提示词，再追加本任务的约束；台词、所属分场与前后衔接不变，镜头设计可以重做。
+export const boardRewriteInstructions = `【本次任务：重写单板】只重写用户指定的一块板，只输出含这一块板的 JSON 数组（仅一项），格式与上文一致。
+sceneIndex 必须与原板相同；dialogue 必须与原板逐字一致，台词也须逐字出现在 prompt 中；不新增或删除台词、人物与剧情。
+起始状态接上一板的结束状态，结束状态接下一板的开始状态，人物站位、朝向、道具归属与相邻板一致。
+可以重新设计镜头数、景别、运镜、逐镜秒数与表演，duration 按生成参数中的时长档位选择。
+按用户的修改意见调整；意见与剧本、台词或相邻板衔接冲突时以剧本和衔接为准，并在「连续性与生成限制」中说明未采纳的部分。`;
+
+export function boardRewriteRequest(shot: SeriesShot, board: number, sceneIndex: number, instruction: string) {
+  return `【待重写的原板，只读】\n${JSON.stringify({ board, sceneIndex, title: shot.boardTitle ?? shot.scene, duration: shot.duration, dialogue: shot.dialogue, prompt: shot.description })}\n\n【用户修改意见】\n${instruction.trim() || "无具体意见，请按分镜规则重新设计本板，使镜头节奏与情绪表达更好。"}`;
+}
+
 export function boardContinuityContext(shots: SeriesShot[], shotId: string, assets: SeriesAsset[]) {
   const index = shots.findIndex(shot => shot.id === shotId);
   if (index < 0) throw new Error("分镜已不存在，无法读取衔接信息");

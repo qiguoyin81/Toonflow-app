@@ -246,7 +246,7 @@
                   <label>尾帧 <el-select v-model="frameSettings[shot.id]!.last" placeholder="选择尾帧资产" :disabled="busy"><el-option v-for="ref in shot.assetRefs ?? []" :key="ref.assetId" :label="project.assets?.find(asset => asset.id === ref.assetId)?.name ?? ref.assetId" :value="ref.assetId" /></el-select></label>
                 </template>
               </details>
-              <div class="videoEditorActions"><el-button v-if="selectedEpisode.shotHistory?.length" size="small" @click="shotHistoryVisible = true">历史分镜（{{ selectedEpisode.shotHistory.length }} 个版本）</el-button><el-button v-if="shot.videos?.length" :disabled="busy || !videoModel || shotDraftDirty || shot.videoTask?.state === 'pending'" @click="generateShotVideo(shot.id)">重新生成视频</el-button><el-button v-if="shot.assetRefs?.length" :disabled="busy" @click="refreshShotAssetImages(shot)">按当前采用图片更新引用</el-button><el-button :disabled="busy || index === 0" @click="moveShot(index, -1)">上移</el-button><el-button :disabled="busy || index === shots.length - 1" @click="moveShot(index, 1)">下移</el-button><el-button :disabled="busy" @click="shots.splice(index, 1)">删除本板</el-button><label>导入视频候选 <input type="file" accept="video/mp4,video/webm,video/quicktime" :disabled="busy || !selectedEpisode.shotsConfirmed" @change="uploadShotVideo(shot.id, $event)" /></label></div>
+              <div class="videoEditorActions"><el-button v-if="selectedEpisode.shotHistory?.length" size="small" @click="shotHistoryVisible = true">历史分镜（{{ selectedEpisode.shotHistory.length }} 个版本）</el-button><el-button v-if="shot.videos?.length" :disabled="busy || !videoModel || shotDraftDirty || shot.videoTask?.state === 'pending'" @click="generateShotVideo(shot.id)">重新生成视频</el-button><el-button v-if="shot.assetRefs?.length" :disabled="busy" @click="refreshShotAssetImages(shot)">按当前采用图片更新引用</el-button><el-button :disabled="busy || shotDraftDirty || shot.videoTask?.state === 'pending'" :title="shotDraftDirty ? '请先保存当前分镜修改' : undefined" @click="openBoardRewrite(shot.id)">AI 重写本板</el-button><el-button :disabled="busy || index === 0" @click="moveShot(index, -1)">上移</el-button><el-button :disabled="busy || index === shots.length - 1" @click="moveShot(index, 1)">下移</el-button><el-button :disabled="busy" @click="shots.splice(index, 1)">删除本板</el-button><label>导入视频候选 <input type="file" accept="video/mp4,video/webm,video/quicktime" :disabled="busy || !selectedEpisode.shotsConfirmed" @change="uploadShotVideo(shot.id, $event)" /></label></div>
               <template v-if="shot.videoTask?.state === 'pending' && !activeVideoTasks.has(shot.videoTask.taskId)"><span>视频任务待核查：{{ shot.videoTask.taskId }}</span><div><el-button :disabled="busy" @click="checkShotTask(shot.id)">检查或恢复任务</el-button><el-button :disabled="busy" @click="cancelShotTask(shot.id)">放弃任务</el-button></div></template>
               <span v-else-if="shot.videoTask">视频任务：{{ shot.videoTask.state }}{{ shot.videoTask.message ? ` · ${shot.videoTask.message}` : '' }}</span>
               <div v-if="expandedShotId === shot.id" class="videoCandidates"><videoPreview v-for="video in shot.videos ?? []" :key="video.id" :directory="workspace.project!.directory" :path="video.path" :mime-type="video.mimeType" :name="`第${selectedEpisode.number}集-镜头${index + 1}.mp4`"><el-button :disabled="busy || (currentShotVideo(shot)?.id === video.id && !shot.videoNeedsReview)" @click="chooseShotVideo(shot.id, video.id)">{{ currentShotVideo(shot)?.id === video.id ? shot.videoNeedsReview ? '待复核，确认继续采用' : '已采用' : '采用视频' }}</el-button></videoPreview></div>
@@ -469,6 +469,34 @@
           <el-button type="primary" :loading="!!storyboardImagesGenerating" :disabled="busy || !imageModel" :title="imageModel ? undefined : '请先在资产设定中选择生图模型'" @click="generateStoryboardImages(storyboardImagesView.shots.map((_, panelIndex) => panelIndex))">{{ storyboardImagesView.storyboard === "none" ? "生成分镜图" : "重新生成全部" }}</el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="rewriteVisible" :title="`AI 重写本板 · 板 ${rewriteBoard}`" width="min(960px, 95vw)" :closeOnClickModal="false" @closed="cancelBoardRewrite">
+      <div class="rewriteBoard">
+        <label>修改意见（可留空）<el-input v-model="rewriteInstruction" type="textarea" :rows="3" placeholder="例：多用特写，情绪更压抑；删掉李梅站起来那段" aria-label="修改意见" :disabled="rewriteRunning" /></label>
+        <p class="storyboardImagesNotice">台词、所属分场和前后板的衔接保持不变；镜头数、景别、运镜和逐镜秒数可以重新设计。采用后旧版本存入历史分镜。</p>
+        <p v-if="rewriteRunning" role="status">{{ rewriteProgress }}</p>
+        <p v-if="rewriteError" class="boardHints">{{ rewriteError }}</p>
+        <div v-if="rewriteResult" class="rewriteCompare">
+          <div v-for="side in rewriteSides" :key="side.title" class="rewriteSide">
+            <h4>{{ side.title }} · {{ side.duration }}s · {{ side.shots.length }} 镜</h4>
+            <div class="rewriteShots">
+              <div v-for="item in side.shots" :key="item.label" class="boardShot" :class="{ longShot: item.seconds > 5 }">
+                <div class="boardShotHeader"><strong>{{ item.label }}</strong><span>{{ item.seconds }}s</span></div>
+                <div v-if="item.size || item.moves.length" class="boardShotTags"><span v-if="item.size" class="shotSize">{{ item.size }}</span><span v-for="move in item.moves" :key="move" class="shotMove">{{ move }}</span></div>
+                <p>{{ item.summary }}</p>
+                <p v-for="line in item.lines" :key="line" class="boardShotLine">{{ line }}</p>
+              </div>
+            </div>
+            <details><summary>查看完整分镜稿</summary><pre>{{ side.text }}</pre></details>
+          </div>
+        </div>
+        <p v-if="rewriteResult?.issues.length" class="boardHints">保存前核对发现的问题：{{ rewriteResult.issues.join("；") }}。采用后本板会标记待复核。</p>
+      </div>
+      <template #footer>
+        <el-button @click="rewriteVisible = false">取消</el-button>
+        <el-button :loading="rewriteRunning" :disabled="busy && !rewriteRunning" @click="runBoardRewrite">{{ rewriteResult ? "重新生成" : "生成重写稿" }}</el-button>
+        <el-button v-if="rewriteResult" type="primary" :disabled="busy" @click="adoptBoardRewrite">采用</el-button>
+      </template>
+    </el-dialog>
     <el-dialog :modelValue="!!storyboardZoom" :title="storyboardZoom?.label" width="min(720px, 95vw)" @update:modelValue="storyboardZoom = undefined">
       <assetImage v-if="storyboardZoom" class="storyboardZoomPicture" :directory="workspace.project!.directory" :path="storyboardZoom.path" :mimeType="storyboardZoom.mimeType" :label="storyboardZoom.label" />
     </el-dialog>
@@ -504,7 +532,7 @@
 <script setup lang="ts">
 import { stylePrompt, assetPrompt, normalizeAssets, parseStyleRecommendations, styleRecommendPrompt } from "./stylePrompts";
 import { boardPromptForCanvasSync, promptBasis, promptOutdated, referenceImage, shotReferencePrompt, shotReferences, shotVoiceAssets, validateBoardReferences } from "./shotReferences";
-import { storyboardPanelPrompt, boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
+import { boardRewriteInstructions, boardRewriteRequest, storyboardPanelPrompt, boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
 import { boardShotOutline, readStoryboardJson, readStoryboardReview, reviewFailureMessage, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt } from "./storyboardValidation";
 import { parseSceneOutput, readModelJsonList, scenePrompt } from "./scenePrompt";
 import { optimizeScriptText } from "./scriptOptimization";
@@ -2692,6 +2720,89 @@ async function generateScriptStoryboard(signal?: AbortSignal, textChoice?: Serie
   else ElMessage.success(`已生成 ${shots.value.length} 块分镜板`);
 }
 
+const rewriteVisible = ref(false), rewriteShotId = ref(""), rewriteInstruction = ref(""), rewriteRunning = ref(false), rewriteProgress = ref(""), rewriteError = ref("");
+const rewriteResult = ref<{ shot: SeriesShot; issues: string[]; baseDescription: string }>();
+let rewriteController: AbortController | undefined;
+const rewriteBoard = computed(() => (selectedEpisode.value?.shots ?? []).findIndex(shot => shot.id === rewriteShotId.value) + 1);
+const rewriteSides = computed(() => {
+  const original = selectedEpisode.value?.shots?.find(shot => shot.id === rewriteShotId.value), result = rewriteResult.value;
+  if (!original || !result) return [];
+  return [{ title: "原稿", shot: original }, { title: "重写稿", shot: result.shot }].map(({ title, shot }) => ({
+    title, duration: shot.duration, text: shot.description, shots: boardShotOutline(shot.description, original.dialogue).shots }));
+});
+function openBoardRewrite(shotId: string) {
+  if (rewriteShotId.value !== shotId) { rewriteInstruction.value = ""; rewriteResult.value = undefined; }
+  rewriteShotId.value = shotId; rewriteError.value = "";
+  rewriteVisible.value = true;
+}
+function cancelBoardRewrite() { rewriteController?.abort(); }
+onScopeDispose(cancelBoardRewrite);
+// 重写结果先供对比，用户采用后才写入；台词与所属分场必须不变，格式与时长校验不通过则不给出结果。
+async function runBoardRewrite() {
+  const current = project.value, episode = selectedEpisode.value, shotId = rewriteShotId.value;
+  const shots = episode?.shots ?? [], index = shots.findIndex(shot => shot.id === shotId), original = shots[index];
+  if (!current || !episode || !original || busy.value) return;
+  if (shotEditsDirty()) { rewriteError.value = "请先保存当前分镜修改"; return; }
+  if (original.videoTask?.state === "pending") { rewriteError.value = "本板有待核查的视频任务，请先处理"; return; }
+  const scenes = episode.scenes ?? [], sceneIndex = scenes.findIndex(scene => scene.title === original.scene) + 1;
+  if (!sceneIndex) { rewriteError.value = "无法确定本板所属分场，请先检查分镜的场景"; return; }
+  const outline = current.outlineModel;
+  const choice = (outline && modelChoices.value.find(item => item.value === getNodeModelKey(outline))) ?? optimizationModel.value ?? modelChoices.value[0];
+  if (!choice) { rewriteError.value = "请先在设置中配置语言模型"; return; }
+  const assets = current.assets ?? [];
+  const controller = rewriteController = new AbortController(), signal = controller.signal;
+  busy.value = true; rewriteRunning.value = true; rewriteError.value = ""; rewriteResult.value = undefined; rewriteProgress.value = "AI 正在重写本板…";
+  try {
+    const durations = storyboardDurations(videoModel.value, videoSettings.value.resolution);
+    const basis = originalStoryboardInput(scenes, assets, episode.id, { script: episode.script, visualStyle: current.visualStyle,
+      visualStyleSpec: current.visualStyleSpec, durations, ratio: videoSettings.value.ratio, resolution: videoSettings.value.resolution });
+    const context = boardContinuityContext(shots, shotId, assets);
+    const result = await ai.generate({ ...getNodeModelIdentity(choice), systemPrompt: `${originalStoryboardInstructions}\n${boardRewriteInstructions}`,
+      prompt: [basis, context, boardRewriteRequest(original, index + 1, sceneIndex, rewriteInstruction.value)].join("\n\n"), signal });
+    if (result.truncated) throw new Error("模型输出达到上限，重写结果不完整，请重试");
+    const rows = readStoryboardJson(result.text);
+    if (!Array.isArray(rows) || rows.length !== 1) throw new Error("重写结果必须只包含一块板，请重试");
+    const shot = parseStoryboard(normalizeOriginalBoards(rows, scenes.length), scenes, assets)[0]!;
+    const compact = (text: string) => text.replace(/\s+/g, "");
+    if (shot.scene !== original.scene) throw new Error("重写结果改变了所属分场，请重试");
+    if (compact(shot.dialogue) !== compact(original.dialogue)) throw new Error("重写结果改动了台词，请重试");
+    validateBoardDuration(shot.duration, durations);
+    validateBoardPrompt(shot.description, shot.duration, original.dialogue);
+    rewriteProgress.value = "正在核对重写稿…";
+    let issues: string[];
+    try {
+      const review = await reviewStoryboard(choice, `${basis}\n\n${context}`, [{ board: index + 1, scene: shot.scene, duration: shot.duration, dialogue: original.dialogue, prompt: shot.description, original: original.description }], signal, false);
+      issues = review.get(index + 1) ?? [];
+    } catch (cause) {
+      signal.throwIfAborted();
+      issues = [`保存前核对未完成：${(cause instanceof Error ? cause.message : "未知原因").replace(/，?原内容保留/, "")}`];
+    }
+    rewriteResult.value = { shot, issues, baseDescription: original.description };
+  } catch (cause) {
+    if (!signal.aborted) rewriteError.value = cause instanceof Error ? cause.message : "重写失败";
+  } finally {
+    if (rewriteController === controller) rewriteController = undefined;
+    busy.value = false; rewriteRunning.value = false; rewriteProgress.value = "";
+  }
+}
+async function adoptBoardRewrite() {
+  const result = rewriteResult.value, episode = selectedEpisode.value, shotId = rewriteShotId.value;
+  if (!result || !episode || busy.value) return;
+  if (shotEditsDirty()) { rewriteError.value = "请先保存当前分镜修改"; return; }
+  // 保留分镜 ID 与画布、视频候选等关联；内容变化后提示词与分镜图会显示未更新，已选视频标记复核。
+  await runChange("正在保存重写的分镜…", async latest => {
+    const shots = latest.episodes.find(item => item.id === episode.id)?.shots ?? [];
+    const original = shots.find(shot => shot.id === shotId);
+    if (!original || original.description !== result.baseDescription) throw new Error("本板在重写期间已被修改，请重新生成");
+    const next = { ...original, boardTitle: result.shot.boardTitle, scene: result.shot.scene, description: result.shot.description, duration: result.shot.duration,
+      assetRefs: result.shot.assetRefs, reviewIssues: result.issues.length ? result.issues : undefined };
+    return updateEpisode(latest, episode.id, { shots: shots.map(shot => shot.id === shotId ? next : shot) });
+  });
+  if (error.value) { rewriteError.value = error.value; return; }
+  refreshShots(episode.id);
+  rewriteVisible.value = false; rewriteResult.value = undefined; rewriteInstruction.value = "";
+  ElMessage.success("已采用重写稿，旧版本已存入历史分镜");
+}
 async function generateStoryboard(enteringProduction = false) {
   if (!project.value?.sourceVideoMode) return generateScriptStoryboard();
   const episode = selectedEpisode.value;
@@ -4934,6 +5045,14 @@ async function addScript() {
 .storyboardImagesPicture :deep(img) { max-width: 100%; max-height: 250px; }
 .storyboardImagesPanelActions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .storyboardZoomPicture { display: flex; max-width: none; margin: 0; }
+.rewriteBoard { display: grid; gap: 10px; }
+.rewriteBoard label { display: grid; gap: 6px; }
+.rewriteCompare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.rewriteSide { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.rewriteSide h4 { margin: 0; }
+.rewriteSide pre { max-height: 260px; overflow: auto; white-space: pre-wrap; font-size: 12px; }
+.rewriteShots { display: grid; gap: 6px; }
+@media (max-width: 700px) { .rewriteCompare { grid-template-columns: 1fr; } }
 .storyboardZoomPicture :deep(img) { max-width: 100%; max-height: 75vh; margin: 0 auto; }
 .videoStatus { padding: 4px 8px; border-radius: 4px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); font-size: 12px; white-space: nowrap; }
 .videoStatus.success { color: var(--el-color-success); background: var(--el-color-success-light-9); }
