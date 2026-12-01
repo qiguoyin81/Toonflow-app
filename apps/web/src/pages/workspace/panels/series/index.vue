@@ -174,7 +174,7 @@
               <el-checkbox :model-value="videoPageSelection.includes(shot.id)" :disabled="busy || !!sourceVideoBoardMap.get(shot.id)?.source.taskId" :aria-label="`选择第 ${index + 1} 板`" @update:model-value="selectVideoBoard(shot.id, $event === true)" />
               <div class="videoShotSummary"><strong :title="shot.boardTitle">板 {{ index + 1 }} · {{ legacySourceProduction ? shot.duration : Math.max(1, Math.round(shot.duration)) }}s{{ shot.videoPrompt || sourceVideoBoardMap.get(shot.id)?.source.optimizedPrompt ? " · 已优化" : "" }}</strong><p>{{ shot.videoPrompt ? canvasPrompt(shot) : shot.description || '尚未填写画面和动作' }}</p></div>
               <small v-if="shot.reviewIssues?.length" class="videoShotFailure" :title="shot.reviewIssues.join('；')">待复核</small>
-              <small v-if="promptOutdated(shot)" class="videoShotFailure" title="分镜修改后视频提示词未更新，请重新优化或重置提示词">提示词未更新</small>
+              <small v-if="promptOutdated(shot, project.assets ?? [])" class="videoShotFailure" title="分镜修改后视频提示词未更新，请重新优化或重置提示词">提示词未更新</small>
               <div class="videoShotActions">
                 <el-button size="small" title="编辑视频提示词" :disabled="busy" @click="openPromptDrawer(shot.id)"><IconEdit :size="15" /> 提示词</el-button>
                 <el-button size="small" title="从画布视频节点提取提示词" :loading="pullingBoardPrompts" :disabled="busy || !shot.canvas" @click="pullCanvasPrompts(shot.id)"><IconDownload :size="15" /> 提取</el-button>
@@ -3019,7 +3019,7 @@ async function generateShotVideo(shotId: string) {
   if (!directory || !current || !episode || !shot || !choice || busy.value) return;
   if (shotEditsDirty()) { error.value = "请先保存当前分镜修改"; return; }
   if (shot.videoTask?.state === "pending") { error.value = "本板已有待核查的视频任务"; return; }
-  if (promptOutdated(shot)) {
+  if (promptOutdated(shot, project.value?.assets ?? [])) {
     const ok = await ElMessageBox.confirm("本板的视频提示词是根据修改前的分镜生成的，分镜之后的修改不会体现在视频中。仍使用旧提示词生成？", "提示词未随分镜更新", {
       type: "warning", confirmButtonText: "仍然生成", cancelButtonText: "取消",
     }).then(() => true, () => false);
@@ -3044,7 +3044,7 @@ function canvasPrompt(shot: SeriesShot) {
   return shotReferencePrompt(shot, shotReferences(shot, project.value?.assets ?? []));
 }
 function savedPrompt(shot: SeriesShot, text: string) {
-  return { videoPrompt: text.trim() || undefined, videoPromptRefs: text.trim() ? shotReferences(shot, project.value?.assets ?? []).available : undefined, videoPromptBasis: text.trim() ? promptBasis(shot) : undefined };
+  return { videoPrompt: text.trim() || undefined, videoPromptRefs: text.trim() ? shotReferences(shot, project.value?.assets ?? []).available : undefined, videoPromptBasis: text.trim() ? promptBasis(shot, project.value?.assets ?? []) : undefined };
 }
 function canReplaceCanvasPrompt(shot: SeriesShot, actual: string, desired: string) {
   if (!actual || actual === desired || actual === shot.canvas?.lastPrompt || (shot.promptSyncPending && actual === shot.videoPrompt)) return true;
@@ -3388,7 +3388,7 @@ async function optimizeVideoPrompts(shotId?: string, automatic = false, signal?:
   if (!choice) { error.value = "请先选择已授权的语言模型"; return; }
   if (shotEditsDirty()) { error.value = "请先保存当前分镜修改，再优化提示词"; return; }
   const seriesPath = activeSeriesPath.value;
-  const targets = (episode.shots ?? []).filter(shot => shotId ? shot.id === shotId : !shot.videoPrompt?.trim() || promptOutdated(shot));
+  const targets = (episode.shots ?? []).filter(shot => shotId ? shot.id === shotId : !shot.videoPrompt?.trim() || promptOutdated(shot, project.value?.assets ?? []));
   if (shotId && !targets.length) { error.value = "没有可优化的分镜"; return; }
   busy.value = true; optimizingPrompts.value = true; error.value = "";
   const boardNumber = shotId ? (episode.shots ?? []).findIndex(shot => shot.id === shotId) + 1 : undefined;
@@ -3432,7 +3432,7 @@ async function optimizeVideoPrompts(shotId?: string, automatic = false, signal?:
         if (currentBasis !== continuity || currentShot.duration !== original.duration || shotReferencePrompt(currentShot, shotReferences(currentShot, project.value.assets ?? [])).trim() !== originalPrompt) {
           throw new Error("核对期间剧本、分镜或资产已变化，结果未保存");
         }
-        const changed = updateEpisode(project.value, episode.id, { shots: current.shots.map(shot => shot.id === original.id ? { ...shot, videoPrompt: text, videoPromptRefs: materials.available, videoPromptBasis: promptBasis(shot), ...(!automatic ? { promptSyncPending: true } : {}) } : shot) });
+        const changed = updateEpisode(project.value, episode.id, { shots: current.shots.map(shot => shot.id === original.id ? { ...shot, videoPrompt: text, videoPromptRefs: materials.available, videoPromptBasis: promptBasis(shot, project.value?.assets ?? []), ...(!automatic ? { promptSyncPending: true } : {}) } : shot) });
         const next = updateEpisode(changed, episode.id, { shotsConfirmed: current.shotsConfirmed, completed: current.completed });
         // Agent drafts are isolated by run. Keep the validated prompt under the board ID.
         await useWorkspaceFiles(directory).write("assets/series/prompts/" + original.id + ".md", text);
@@ -4523,7 +4523,7 @@ async function startAutoProduction() {
     if (!episode || !shot || !isBatchVideoCandidate(shot)) return;
     const label = `第 ${episode.number} 集 · 板 ${index + 1}`;
     queued.add(key);
-    if (promptOutdated(shot)) { videoErrors.push(`${label}：视频提示词未随分镜更新，已跳过，请重新优化或重置提示词`); return; }
+    if (promptOutdated(shot, project.value?.assets ?? [])) { videoErrors.push(`${label}：视频提示词未随分镜更新，已跳过，请重新优化或重置提示词`); return; }
     try { waiting.push({ episodeId, shotId, label, ...prepareVideoRequest(directory!, shot, choice, autoVideoSettings.value) }); }
     catch (cause) { videoErrors.push(`${label}：${cause instanceof Error ? cause.message : "视频参数无效"}`); }
     dispatchVideos();
@@ -4595,7 +4595,7 @@ async function startAutoProduction() {
       });
       for (const [index, shot] of (latestEpisode()?.shots ?? []).entries()) {
         if (shot.reviewIssues?.length) { videoErrors.push(`第 ${item.number} 集 · 板 ${index + 1}：保存前核对发现问题，已跳过，请复核后手动生成`); continue; }
-        if (shot.videoPrompt?.trim() && !promptOutdated(shot)) continue;
+        if (shot.videoPrompt?.trim() && !promptOutdated(shot, project.value?.assets ?? [])) continue;
         if (isH3Model(selectedVideoModel)) await step(item.number, "优化视频提示词", () => optimizeVideoPrompts(shot.id, true, signal, textChoice));
         queueVideo(item.id, shot.id);
       }
@@ -4684,7 +4684,7 @@ function planVideoBatch(directory: string, episodes: SeriesProject["episodes"], 
       (!selection || selection.has(shot.id)) && isBatchVideoCandidate(shot) ? [{ shot, index }] : []);
     for (const { shot, index } of candidates) {
       const label = `第 ${episode.number} 集 · 板 ${index + 1}`;
-      if (promptOutdated(shot)) { skipped.push(`${label}：视频提示词未随分镜更新，请重新优化或重置提示词后再生成`); continue; }
+      if (promptOutdated(shot, project.value?.assets ?? [])) { skipped.push(`${label}：视频提示词未随分镜更新，请重新优化或重置提示词后再生成`); continue; }
       try {
         ready.push({ episodeId: episode.id, label, shotId: shot.id, ...prepareVideoRequest(directory, shot, choice, settings) });
       } catch (cause) {

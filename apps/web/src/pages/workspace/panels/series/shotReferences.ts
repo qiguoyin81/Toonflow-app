@@ -7,20 +7,24 @@ function referenceNamesPattern(slots: Slot[]) {
     .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") || "(?!)";
 }
 
+// 说话人按名称或别名在全部人物中匹配（画外音、电话等不在画面里的人物也算），模糊匹配只限本板关联的人物。
+// 有音色文件的提交音频参考；没有的按人物的声音设定写进提示词。
 function shotDialogueVoices(shot: SeriesShot, assets: SeriesAsset[]) {
-  const characters = assets.filter(asset => asset.kind === "character" && shot.assetRefs?.some(ref => ref.assetId === asset.id));
+  const all = assets.filter(asset => asset.kind === "character");
+  const characters = all.filter(asset => shot.assetRefs?.some(ref => ref.assetId === asset.id));
   const speakers = new Set(shot.dialogue.split(/\r?\n/).map(line => line.split(/[：:]/, 2)).filter(parts => parts.length === 2)
     .map(([label]) => label?.split(/[（(]/, 1)[0]?.trim()).filter((name): name is string => !!name));
-  const labels = new Map<string, string>();
+  const labels = new Map<string, string>(), described = new Map<string, string>();
   for (const speaker of speakers) {
-    const named = characters.find(asset => asset.name === speaker);
-    const aliases = characters.filter(asset => asset.aliases?.includes(speaker));
+    const named = all.find(asset => asset.name === speaker);
+    const aliases = all.filter(asset => asset.aliases?.includes(speaker));
     const partial = named || aliases.length ? [] : characters.filter(asset => [asset.name, ...(asset.aliases ?? [])].some(name => name && (name.includes(speaker) || speaker.includes(name))));
     const match = named ?? (aliases.length === 1 ? aliases[0] : partial.length === 1 ? partial[0] : undefined);
     if (match?.voice) labels.set(speaker, match.id);
+    else if (match?.voiceDescription) described.set(speaker, match.voiceDescription);
   }
   const referenced = new Set(labels.values());
-  return { assets: characters.filter(asset => referenced.has(asset.id)), labels };
+  return { assets: all.filter(asset => referenced.has(asset.id)), labels, described };
 }
 
 export function shotVoiceAssets(shot: SeriesShot, assets: SeriesAsset[]) {
@@ -47,17 +51,25 @@ export function shotReferences(shot: SeriesShot, assets: SeriesAsset[]) {
   const voices = dialogueVoices.assets.map(asset => ({ assetId: asset.id, name: asset.name || asset.id, ...asset.voice! }));
   const voiceSlots = voices.map(({ assetId, name }) => ({ assetId, name, kind: "audio" as const }));
   const available: Slot[] = [...images.map(({ assetId, name }) => ({ assetId, name, kind: "image" as const })), ...voiceSlots];
-  return { images, voices, voiceLabels: dialogueVoices.labels, available, legacy: [...slots, ...voiceSlots] };
+  return { images, voices, voiceLabels: dialogueVoices.labels, voiceDescriptions: dialogueVoices.described, available, legacy: [...slots, ...voiceSlots] };
 }
 
 // 视频提示词生成时所依据的分镜内容；之后场景、画面、对白、时长或关联资产变化，提示词即未随分镜更新。
-export function promptBasis(shot: SeriesShot) {
-  return JSON.stringify([shot.scene, shot.description, shot.dialogue, shot.duration, [...new Set((shot.assetRefs ?? []).map(ref => ref.assetId))].sort()]);
+// 音色文件或声音设定变化也会改变提示词所需的声音说明；没有任何声音信息时沿用旧格式，避免已有提示词被误判过期。
+export function promptBasis(shot: SeriesShot, assets: SeriesAsset[]) {
+  const base = [shot.scene, shot.description, shot.dialogue, shot.duration, [...new Set((shot.assetRefs ?? []).map(ref => ref.assetId))].sort()];
+  const voices = shotDialogueVoices(shot, assets);
+  const sound = [...[...voices.labels].map(([speaker, assetId]) => [speaker, assetId, assets.find(asset => asset.id === assetId)?.voice?.path ?? ""]), ...[...voices.described].map(([speaker, text]) => [speaker, text])];
+  return JSON.stringify(sound.length ? [...base, sound] : base);
 }
 
 // 未记录依据的旧提示词无法判断，按未过期处理。
-export function promptOutdated(shot: SeriesShot) {
-  return !!shot.videoPrompt?.trim() && !!shot.videoPromptBasis && shot.videoPromptBasis !== promptBasis(shot);
+export function promptOutdated(shot: SeriesShot, assets: SeriesAsset[]) {
+  return !!shot.videoPrompt?.trim() && !!shot.videoPromptBasis && shot.videoPromptBasis !== promptBasis(shot, assets);
+}
+
+function voiceDescriptionLine(refs: ReturnType<typeof shotReferences>) {
+  return refs.voiceDescriptions.size ? [`【声音设定】${[...refs.voiceDescriptions].map(([speaker, text]) => `${speaker}：${text}`).join("；")}`] : [];
 }
 
 export function shotReferencePrompt(shot: SeriesShot, refs: ReturnType<typeof shotReferences>) {
@@ -94,7 +106,7 @@ export function shotReferencePrompt(shot: SeriesShot, refs: ReturnType<typeof sh
     "【参考图使用规则】按角色参考图和设定保持人物的五官、发型、体型与服装一致。场景和道具遵循参考图的结构、材质与外观。角色有音色参考时，全程使用对应的声音。缺少参考素材时沿用该资产的文字设定。",
     `总时长：${shot.duration}s`,
     "台词按自然语速完成，余下时间用动作或镜头收尾，避免拖慢语速或留出空白。",
-    body, ...extra, ...(voices.length ? [`【音色】${voices.join("、")}`] : []),
+    body, ...extra, ...(voices.length ? [`【音色】${voices.join("、")}`] : []), ...voiceDescriptionLine(refs),
   ].join("\n");
 }
 
@@ -146,5 +158,6 @@ function nativeBoardTemplate(shot: SeriesShot, refs: ReturnType<typeof shotRefer
     "台词按自然语速完成，剩余时间用于动作与镜头收尾，不得拖长语速或静默填充",
     prompt,
     ...(voices.length ? ["【音色】" + voices.join("、")] : []),
+    ...voiceDescriptionLine(refs),
   ].join("\n");
 }

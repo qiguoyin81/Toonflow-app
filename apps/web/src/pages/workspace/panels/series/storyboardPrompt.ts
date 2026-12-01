@@ -6,6 +6,7 @@ export const boardOptimizationConstraints = `本次只补清现有分镜的表�
 summary 中保留“总时长：N秒”。detailed_description 或 integrated_multimodal_description 中每镜独立起行，以“[Shot 1]（X秒）”标记镜号和原镜时长，切镜时间从前镜累计秒数推导。格式转换不改变每镜范围；不得把全板连续动作改成另一种镜头设计。
 ${performanceInstructions}
 将对应台词的表演要求写在 detailed_description 的该句对白旁、<d> 标签外，或原有镜头段落的该句对白旁；台词本身仍逐字保留，不把表演说明变成说出口的话。H3 格式转换不能省略这些要求。
+没有音色编号的说话人，按资产依据中 voiceSettings 的声音设定写明其声音特征，同一人物各板一致。
 在原镜头内补清人物目的、必要的可见动作、关键重音、接话方式及听者反应，不堆叠微表情，不强加新动作或停顿。固定人物音色，语气与节奏随剧情变化；低声不等于慢速，动作与对白可以同步，不用沉默或慢运镜凑时长。
 沿用原稿光源和声音要求，明确环境声和物件声的开始、停止及是否跨镜延续，不新增无依据的声音、光效或空间事实。待确认信息保持待确认，不谎称看过未提供的图片。具体限制写成与当前镜头相关的完整句子。
 若台词与既定时长或空间要求冲突，保留原内容并在连续性限制中标明待调整及原因，不擅自删词、加速、改秒数、改站位或拆并镜头。`;
@@ -61,7 +62,7 @@ N/A
 情绪识别：判断每句台词的情绪类别，情绪必须有剧情依据，并按【短剧节奏】第 6 条逐级升级，人物不全程同一表情和语气，只设计符合剧情的变化；
 表演指令：围绕人物目的选择必要的声音表演、可见动作和听者反应。例如追问时前倾、听到反问后收住；不要求每句同时具备微表情、肢体动作和停顿，不用无法清楚呈现的细节堆砌情绪；
 口型同步：明确每句台词的说话者，只有说话者做对应发音口型、口型节奏符合实际发音，未说话者自然闭嘴（允许呼吸与表情反应），不得话音已停嘴仍在动；
-声音连续性：同一人物沿用已有音色，情绪变化不换声，但音量、重音和语速应随场景变化。不同人物声音可区分；环境声或对白跨镜延续必须明确写出，已经停止的声音不得无故延续到下一镜；
+声音连续性：同一人物沿用已有音色，没有音色文件的人物按本集相关资产设定中的 voice 描述声音，情绪变化不换声，但音量、重音和语速应随场景变化。不同人物声音可区分；环境声或对白跨镜延续必须明确写出，已经停止的声音不得无故延续到下一镜；
 表演红线：禁止机械化表演（全板同一语速音量、逐字重读、整句无情绪起伏）与舞台化表演（无必要持续大喊、刻意拖长句尾、把所有愤怒演成咆哮），保持真人感；
 表演指令写在 prompt 里，dialogue 仍逐字保留原文、不加任何标注。
 【dialogue】本板全部对白逐字保留剧本原文，格式「人物名：台词」，一句一行；不新增、不删改、不概括台词；无台词为空串；台词中不加 @。
@@ -86,6 +87,7 @@ export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAss
     name: asset.name, kind: asset.kind,
     description: asset.description?.trim() || undefined,
     prompt: asset.prompt?.trim() || undefined,
+    voice: asset.kind === "character" && !asset.voice ? asset.voiceDescription : undefined,
     derivatives: asset.derivatives?.length ? asset.derivatives.map(name => asset.derivativeNotes?.[name] ? `${name}（${asset.derivativeNotes[name]}）` : name) : undefined,
   }));
   // 分场正文由原文按场截取时，各场【制作说明】之前的部分拼起来就是原剧本，不再重复附上全文。
@@ -126,7 +128,8 @@ export function boardAssetContext(shot: SeriesShot, assets: SeriesAsset[], visua
     return { name: asset?.name, kind: asset?.kind, description: asset?.description, prompt: asset?.prompt,
       derivative: ref.derivative, derivativeNote: ref.derivative ? asset?.derivativeNotes?.[ref.derivative] : undefined, needsReview: ref.needsReview };
   });
-  return `【本板资产与编号依据，只读】\n仅有文字设定，未提供图片像素，不谎称看过参考图。只沿用与本镜相关的身份、服装、空间与道具事实，不搬入生图构图要求。衍生状态以本板所选项为准。以下编号与实际提交顺序相同，相邻板编号不得混用。\n${JSON.stringify({ visualStyle, settings, references: refs.available.map((slot, index) => ({ name: slot.name, kind: slot.kind, ref: index + 1 })), voices: [...refs.voiceLabels].map(([speaker, assetId]) => ({ speaker, ref: refs.available.findIndex(slot => slot.assetId === assetId && slot.kind === "audio") + 1 })) })}`;
+  return `【本板资产与编号依据，只读】\n仅有文字设定，未提供图片像素，不谎称看过参考图。只沿用与本镜相关的身份、服装、空间与道具事实，不搬入生图构图要求。衍生状态以本板所选项为准。以下编号与实际提交顺序相同，相邻板编号不得混用。\n${JSON.stringify({ visualStyle, settings, references: refs.available.map((slot, index) => ({ name: slot.name, kind: slot.kind, ref: index + 1 })), voices: [...refs.voiceLabels].map(([speaker, assetId]) => ({ speaker, ref: refs.available.findIndex(slot => slot.assetId === assetId && slot.kind === "audio") + 1 })),
+    voiceSettings: [...refs.voiceDescriptions].map(([speaker, description]) => ({ speaker, description })) })}`;
 }
 
 // 单板重写沿用整集分镜的系统提示词，再追加本任务的约束；台词、所属分场与前后衔接不变，镜头设计可以重做。
