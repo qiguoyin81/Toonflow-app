@@ -3605,15 +3605,18 @@ function assetSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
   const assets = project.value ? episodeAssets(project.value, episode.id) : [];
   if ((episode.shots ?? []).some(shot => shotVoiceAssets(shot, project.value?.assets ?? []).some(asset => asset.voice && !episode.canvasVoices?.some(binding => binding.assetId === asset.id && binding.path === asset.voice!.path && binding.mimeType === asset.voice!.mimeType && binding.ready)))) return true;
   if (assets.some(asset => asset.selectedImageId && !episode.canvasAssets?.some(binding => binding.assetId === asset.id && !binding.derivative && binding.imageId === asset.selectedImageId && binding.ready))) return true;
+  // 只检查已在本集画布上有节点的板；没有节点的板由分镜同步建节点，这里不能判为待同步，否则自动同步会反复空转。
   return (episode.shots ?? []).some(shot => {
+    if (!shot.canvas || shot.canvas.canvasId !== episode.canvasPath) return false;
     const refs = shotReferences(shot, project.value?.assets ?? []);
-    const bound = shot.canvas?.assetNodes ?? [];
-    return (shot.canvas && boardPromptForCanvasSync(shot, refs) !== shot.canvas.lastPrompt) || refs.images.length !== bound.length
+    const bound = shot.canvas.assetNodes ?? [];
+    return boardPromptForCanvasSync(shot, refs) !== shot.canvas.lastPrompt || refs.images.length !== bound.length
       || refs.images.some((image, index) => bound[index]?.assetId !== image.assetId || bound[index]?.derivative !== image.derivative || bound[index]?.imageId !== image.imageId || !bound[index]?.ready);
   });
 }
 function storyboardSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
-  return (episode.shots ?? []).some(shot => shot.canvas && shot.storyboardImages?.some(image => image.label === storyboardSheetLabel && (!image.nodeId || image.syncedPath !== image.path)));
+  return (episode.shots ?? []).some(shot => shot.canvas?.canvasId === episode.canvasPath && shot.storyboardImages?.some(image => image.label === storyboardSheetLabel
+    && (!image.nodeId || (image.canvasId === shot.canvas!.canvasId && image.syncedPath !== image.path))));
 }
 // 分镜图节点摆在本板视频节点右侧，只供对照，不连线：连到视频节点的图片会作为参考图提交给视频模型。
 async function syncStoryboardImageNodes(directory: string, episodeId: string, canvas: CanvasContext) {
@@ -3735,6 +3738,11 @@ function scheduleDraftSync() {
   const episode = selectedEpisode.value;
   if (!episode?.confirmed) return;
   const preparationPending = storyboardCanvas.value?.episodeId === episode.id && storyboardCanvas.value.pending;
+  // 连续两次同步成功却没有任何变化，说明待同步条件无法由同步解决；暂停自动同步，直到本集内容变化，避免按钮反复禁用闪烁。
+  if (draftSyncIdle.runs >= 2 && !preparationPending) {
+    if (draftSyncIdle.episodeId === episode.id && JSON.stringify(episode) === draftSyncIdle.snapshot) return;
+    draftSyncIdle.runs = 0;
+  }
   if (!preparationPending && !locallyChangedEpisodes.has(episode.id)) return;
   const boardsPending = !deferredScriptBoardEpisodes.has(episode.id) && episode.shots?.some(shot => !shot.canvas);
   if (!preparationPending && (!episode.canvasPath || (!textSyncPending(episode) && !assetSyncPending(episode) && !boardsPending && !storyboardSyncPending(episode)))) return;
@@ -3747,10 +3755,17 @@ function scheduleDraftSync() {
     await runDraftCanvasSync();
   }, 2000);
 }
+const draftSyncIdle = { episodeId: "", snapshot: "", runs: 0 };
 async function runDraftCanvasSync() {
   const episodeId = selectedId.value;
   const preparation = storyboardCanvas.value?.episodeId === episodeId && storyboardCanvas.value.pending ? storyboardCanvas.value : undefined;
+  const before = JSON.stringify(project.value?.episodes.find(item => item.id === episodeId));
   const synced = await syncDraftShotsToCanvas(!!preparation);
+  if (synced) {
+    const after = JSON.stringify(project.value?.episodes.find(item => item.id === episodeId));
+    Object.assign(draftSyncIdle, after === before && draftSyncIdle.episodeId === episodeId
+      ? { snapshot: after, runs: draftSyncIdle.runs + 1 } : { episodeId, snapshot: after, runs: after === before ? 1 : 0 });
+  }
   if (error.value) {
     const retryable = ++draftSyncAttempts < 15 && !/画布提示词已修改|画布文本已修改|画布图片已被修改|画布音色已被修改|节点创建结果不明|待恢复节点记录无效|待恢复节点与原画布不一致|本机恢复记录不可用|本机恢复记录写入失败|项目已在其他位置修改/.test(error.value);
     if (preparation) {
