@@ -66,7 +66,7 @@
         <section v-if="scriptMode === 'full'" class="episodeSection">
           <div class="episodeSectionHeader"><h3>分集大纲</h3><div><el-button :disabled="busy || !sourceText.trim()" @click="splitFullScript">自动分集</el-button><el-button :disabled="busy" @click="addEmptyEpisode">添加一集</el-button></div></div>
           <div v-for="episode in orderedEpisodes" :key="episode.id" class="episodeCard">
-            <div class="episodeCardHead"><strong>第 {{ episode.number }} 集</strong><el-input :modelValue="episode.title" aria-label="集标题" placeholder="集标题" :disabled="busy" @change="saveFullEpisode(episode.id, { title: String($event) })" /><el-button text type="danger" :disabled="busy" @click="removeFullEpisode(episode.id)">删除本集</el-button></div>
+            <div class="episodeCardHead"><strong>第 {{ episode.number }} 集</strong><el-input :modelValue="episode.title" aria-label="集标题" placeholder="集标题" :disabled="busy" @change="saveFullEpisode(episode.id, { title: String($event) })" /><el-button text :icon="IconWand" :loading="optimizingEpisodeId === episode.id" :disabled="busy || !!project.episodesLocked || !episode.script.trim()" :title="project.episodesLocked ? '分集已确认，不能再优化' : 'AI 优化本集剧本'" :aria-label="`AI 优化第 ${episode.number} 集剧本`" @click="optimizeScript(episode.id)">优化</el-button><el-button text type="danger" :disabled="busy" @click="removeFullEpisode(episode.id)">删除本集</el-button></div>
             <el-input :modelValue="episode.summary ?? ''" type="textarea" :rows="2" aria-label="本集剧情梗概" placeholder="本集剧情梗概（来源章节、核心事件）" :disabled="busy" @change="saveFullEpisode(episode.id, { summary: String($event) })" />
             <el-input :modelValue="episode.script" type="textarea" :rows="4" aria-label="本集剧本正文" placeholder="本集剧本正文" :disabled="busy" @change="saveFullEpisode(episode.id, { script: String($event) })" />
             <span v-if="episode.scenes?.length" class="episodeScenes">{{ episode.scenes.length }} 个分场 · {{ episode.completed ? "已完成" : episode.shots?.length ? "视频生成" : episode.scenesConfirmed ? "资产设定" : "分场大纲" }}</span>
@@ -74,7 +74,7 @@
           <p v-if="!orderedEpisodes.length" class="scriptHint">还没有分集。点击「自动分集」按剧本中的标记拆分，也可以手动添加。</p>
         </section>
         <div class="scriptConfirm">
-          <el-button data-script-optimize :icon="IconWand" :loading="optimizingScript" :disabled="busy || !(scriptMode === 'single' ? episodeScript : sourceText).trim()" @click="optimizeScript">AI 优化剧本</el-button>
+          <el-button v-if="scriptMode === 'single'" data-script-optimize :icon="IconWand" :loading="optimizingScript && !optimizingEpisodeId" :disabled="busy || !episodeScript.trim() || !!selectedEpisode?.confirmed" :title="selectedEpisode?.confirmed ? '剧本已确认，不能再优化' : undefined" @click="optimizeScript()">AI 优化剧本</el-button>
           <el-button data-script-confirm type="primary" :disabled="busy || (scriptMode === 'single' ? !episodeScript.trim() : !sourceText.trim() || !orderedEpisodes.length)" @click="confirmScriptPage">{{ scriptMode === 'single' ? '确认剧本，进入分场 →' : '确认分集，制作第 1 集 →' }}</el-button>
         </div>
       </div>
@@ -626,7 +626,7 @@ async function recommendStyle() {
   }
 }
 const extractingAssets = ref(false);
-const optimizingScript = ref(false);
+const optimizingScript = ref(false), optimizingEpisodeId = ref("");
 const sceneGenerationProgress = "AI 正在生成分场大纲…";
 const sceneProgressTitle = ref("生成分场");
 const storyboardError = ref("");
@@ -1406,21 +1406,25 @@ function saveScriptOnBlur(event: FocusEvent) {
   if (scriptMode.value === "single") void saveEpisode(false);
   else void saveFullScript();
 }
-async function optimizeScript() {
+// 优化以一集为单位，且只在确认之前：单集模式优化当前集，整本模式在分集卡片上逐集优化。
+async function optimizeScript(fullEpisodeId?: string) {
   const directory = workspace.project?.directory, path = activeSeriesPath.value;
   if (busy.value || !project.value || project.value.sourceVideoMode || !directory) return;
   const mode = scriptMode.value, episodeId = selectedId.value, sequence = loadSequence;
-  const original = mode === "single" ? episodeScript.value : sourceText.value;
+  if (fullEpisodeId ? mode !== "full" || project.value.episodesLocked : mode !== "single" || selectedEpisode.value?.confirmed) return;
+  const savedScript = () => project.value?.episodes.find(item => item.id === fullEpisodeId)?.script ?? "";
+  const original = fullEpisodeId ? savedScript() : episodeScript.value;
   if (!original.trim()) return;
-  const stillCurrent = () => workspace.project?.directory === directory && activeSeriesPath.value === path
-    && loadSequence === sequence && selectedId.value === episodeId && scriptMode.value === mode
-    && (mode === "single" ? episodeScript.value : sourceText.value) === original;
+  const stillCurrent = () => workspace.project?.directory === directory && activeSeriesPath.value === path && loadSequence === sequence && scriptMode.value === mode
+    && (fullEpisodeId ? !project.value?.episodesLocked && savedScript() === original : selectedId.value === episodeId && episodeScript.value === original);
+  let optimized = "";
+  optimizingEpisodeId.value = fullEpisodeId ?? "";
   busy.value = true; optimizingScript.value = true; error.value = ""; progress.value = "正在优化剧本…";
   try {
     const identity = selectedModel(optimizationModel.value);
     sceneProgressTitle.value = "优化剧本"; sceneProgressText.value = ""; sceneProgressUsage.value = "";
     sceneProgressState.value = "running"; sceneProgressVisible.value = true;
-    const optimized = await optimizeScriptText(original, input => ai.generate({ ...identity, ...input, onEvent: event => {
+    optimized = await optimizeScriptText(original, input => ai.generate({ ...identity, ...input, onEvent: event => {
       if (!stillCurrent()) return;
       if (event.type === "usage") sceneProgressUsage.value = `输入 ${event.input} · 输出 ${event.output} tokens`;
       if (event.type === "text" && event.delta) {
@@ -1434,19 +1438,21 @@ async function optimizeScript() {
       const backupPath = `${folder}/scriptOriginal${crypto.randomUUID()}.md`;
       await useWorkspaceFiles(directory).write(backupPath, text, true);
     });
-    if (!stillCurrent()) return;
-    if (mode === "single") episodeScript.value = optimized;
-    else sourceText.value = optimized;
+    if (!stillCurrent()) { optimized = ""; return; }
+    if (!fullEpisodeId) episodeScript.value = optimized;
     sceneProgressText.value = optimized;
     sceneProgressState.value = "done";
-    ElMessage.success("剧本已优化并回填，原稿已备份。检查后可确认进入下一步。");
+    if (!fullEpisodeId) ElMessage.success("剧本已优化并回填，原稿已备份。检查后可确认进入下一步。");
   } catch (cause) {
     if (stillCurrent()) {
       error.value = cause instanceof Error ? cause.message : "剧本优化失败，原文已保留";
       sceneProgressState.value = "failed";
       ElMessage.error(error.value);
     }
-  } finally { optimizingScript.value = false; busy.value = false; progress.value = ""; }
+  } finally { optimizingScript.value = false; optimizingEpisodeId.value = ""; busy.value = false; progress.value = ""; }
+  if (!fullEpisodeId || !optimized) return;
+  await saveFullEpisode(fullEpisodeId, { script: optimized });
+  if (!error.value) ElMessage.success("本集剧本已优化并保存，原稿已备份。");
 }
 async function confirmScriptPage() {
   if (scriptMode.value === "single") {

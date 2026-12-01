@@ -22,10 +22,11 @@ ${performanceInstructions}
 
 export async function optimizeScriptText(
   script: string,
-  generate: (input: ReturnType<typeof scriptOptimizationPrompt>) => Promise<{ text: string }>,
+  generate: (input: ReturnType<typeof scriptOptimizationPrompt>) => Promise<{ text: string; truncated?: boolean }>,
   preserveOriginal: (script: string) => Promise<void>,
 ) {
   const result = await generate(scriptOptimizationPrompt(script));
+  if (result.truncated) throw new Error("剧本过长，超出模型输出上限，原剧本未替换");
   let parsed: unknown;
   try { parsed = JSON.parse(result.text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")); }
   catch { throw new Error("优化结果不完整或格式错误，原剧本未替换，请重试"); }
