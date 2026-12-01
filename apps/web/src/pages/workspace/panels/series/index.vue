@@ -390,6 +390,7 @@
             <details class="assetVersions">
               <summary>更多资产设定</summary>
               <div class="assetDetail assetAdditionalDetails">
+                <label v-if="asset.kind === 'character'">声音设定 <el-input v-model="asset.voiceDescription" type="textarea" :rows="2" :maxlength="500" placeholder="没有音色文件时按此描述发声，例：女，二十多岁，声音清亮偏冷，语速偏快" aria-label="声音设定" :disabled="busy && !assetSaving" @change="queueAssetSave(asset.id)" /></label>
                 <label>资产描述（设定依据） <el-input v-model="asset.description" type="textarea" :rows="4" aria-label="资产描述" :disabled="busy && !assetSaving" @change="queueAssetSave(asset.id)" /></label>
                 <span v-if="asset.aliases?.length" class="assetEpisode">别名：{{ asset.aliases.join('、') }}</span>
                 <div v-if="asset.kind === 'character'" class="assetActions">
@@ -692,7 +693,7 @@ function isReusedAsset(asset: SeriesAsset) {
 }
 function assetHasEdits(asset: SeriesAsset) {
   const saved = project.value?.assets?.find(item => item.id === asset.id);
-  return !!saved && (saved.name !== asset.name || saved.description !== asset.description || saved.prompt !== asset.prompt
+  return !!saved && (saved.name !== asset.name || saved.description !== asset.description || saved.prompt !== asset.prompt || (saved.voiceDescription ?? "") !== (asset.voiceDescription ?? "")
     || JSON.stringify(saved.derivativeNotes ?? {}) !== JSON.stringify(asset.derivativeNotes ?? {}));
 }
 // 草稿与已保存资产共用同一个描述对象，编辑时整体替换，不能原地修改。
@@ -2100,14 +2101,14 @@ async function saveAsset(id: string) {
   const saved = project.value?.assets?.find(item => item.id === id);
   if (saved && !assetHasEdits(asset)) return;
   const { kind, name: enteredName, description, prompt } = asset;
-  const enteredNotes = asset.derivativeNotes;
+  const enteredNotes = asset.derivativeNotes, enteredVoice = asset.voiceDescription;
   const derivativeNotes = Object.fromEntries(Object.entries(enteredNotes ?? {}).map(([key, note]) => [key, note.trim().slice(0, 500)]).filter(([, note]) => note));
   const name = enteredName.trim();
   if (shotEditsDirty()) { error.value = "请先保存或放弃未保存的分镜修改"; return; }
   assetSaving.value = true;
   try {
     await runChange("正在保存资产…", async current => {
-      if (saved) return updateAsset(current, id, { name, description, prompt, derivativeNotes });
+      if (saved) return updateAsset(current, id, { name, description, prompt, derivativeNotes, voiceDescription: (asset.voiceDescription ?? "").trim() });
       const episodeId = asset.episodeIds?.[0];
       if (!episodeId || !current.episodes.some(episode => episode.id === episodeId)) throw new Error("分集不存在");
       return { ...current, assets: [...(current.assets ?? []), { id, kind, name, description, prompt, episodeIds: [episodeId], images: [] }] };
@@ -2119,6 +2120,7 @@ async function saveAsset(id: string) {
     ...(asset.description !== description ? { description: asset.description } : {}),
     ...(asset.prompt !== prompt ? { prompt: asset.prompt } : {}),
     ...(asset.derivativeNotes !== enteredNotes ? { derivativeNotes: asset.derivativeNotes } : {}),
+    ...(asset.voiceDescription !== enteredVoice ? { voiceDescription: asset.voiceDescription } : {}),
   };
   refreshAssetDraft(id);
   const draft = assetDrafts.value.find(item => item.id === id);

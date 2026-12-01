@@ -17,7 +17,7 @@ const derivativeImageSchema = z.object({ name: z.string().trim().min(1), images:
   if (new Set(item.images.map(image => image.id)).size !== item.images.length) ctx.addIssue({ code: "custom", message: "衍生图片标识重复" });
   if (item.selectedImageId && !item.images.some(image => image.id === item.selectedImageId)) ctx.addIssue({ code: "custom", message: "衍生采用图片不存在" });
 });
-const assetSchema = z.object({ canvasNodeId: z.string().min(1).optional(), canvasImageNodeId: z.string().min(1).optional(), voice: z.object({ path: z.string().min(1).refine(path => !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[\\/]/).every(part => part && part !== "." && part !== "..")), mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+$/i) }).strict().optional(), id: z.string().uuid(), kind: z.enum(["character", "scene", "prop"]), name: z.string().trim(), description: z.string(), prompt: z.string(), aliases: z.array(z.string().trim().min(1)).optional(), derivatives: z.array(z.string().trim().min(1)).optional(), derivativeNotes: z.record(z.string().trim().min(1), z.string().trim().min(1).max(500)).optional(), derivativeImages: z.array(derivativeImageSchema).optional(), episodeIds: z.array(z.string().uuid()).optional(), history: z.array(z.object({ name: z.string(), description: z.string(), prompt: z.string(), savedAt: z.string() }).strict()).optional(), imageTask: assetTaskSchema.optional(), images: z.array(assetImageSchema), selectedImageId: z.string().uuid().optional() }).strict().superRefine((asset, ctx) => {
+const assetSchema = z.object({ canvasNodeId: z.string().min(1).optional(), canvasImageNodeId: z.string().min(1).optional(), voice: z.object({ path: z.string().min(1).refine(path => !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[\\/]/).every(part => part && part !== "." && part !== "..")), mimeType: z.string().regex(/^audio\/[a-z0-9.+-]+$/i) }).strict().optional(), id: z.string().uuid(), kind: z.enum(["character", "scene", "prop"]), name: z.string().trim(), description: z.string(), prompt: z.string(), voiceDescription: z.string().trim().min(1).max(500).optional(), aliases: z.array(z.string().trim().min(1)).optional(), derivatives: z.array(z.string().trim().min(1)).optional(), derivativeNotes: z.record(z.string().trim().min(1), z.string().trim().min(1).max(500)).optional(), derivativeImages: z.array(derivativeImageSchema).optional(), episodeIds: z.array(z.string().uuid()).optional(), history: z.array(z.object({ name: z.string(), description: z.string(), prompt: z.string(), savedAt: z.string() }).strict()).optional(), imageTask: assetTaskSchema.optional(), images: z.array(assetImageSchema), selectedImageId: z.string().uuid().optional() }).strict().superRefine((asset, ctx) => {
   if (new Set((asset.derivativeImages ?? []).map(item => item.name)).size !== (asset.derivativeImages ?? []).length || asset.derivativeImages?.some(item => !asset.derivatives?.includes(item.name))) ctx.addIssue({ code: "custom", message: "衍生项不存在或重复" });
   if (new Set(asset.images.map(image => image.id)).size !== asset.images.length) ctx.addIssue({ code: "custom", message: "资产图片标识重复" });
   if (asset.selectedImageId && !asset.images.some(image => image.id === asset.selectedImageId)) ctx.addIssue({ code: "custom", message: "资产采用图片不存在" });
@@ -209,7 +209,7 @@ export function setEpisodeCanvasVoices(project: SeriesProject, episodeId: string
 
 export function mergeAssets(project: SeriesProject, episodeId: string, output: unknown): SeriesProject {
   if (!project.episodes.some(episode => episode.id === episodeId)) throw new Error("分集不存在");
-  const parsed = z.object({ assets: z.array(z.object({ kind: z.enum(["character", "scene", "prop"]), name: z.string().trim().min(1), description: z.string(), prompt: z.string(), aliases: z.array(z.string().trim().min(1)).optional(), derivatives: z.array(z.string().trim().min(1)).optional(), derivativeNotes: z.record(z.string().trim().min(1), z.string().trim().min(1).max(500)).optional() }).strict()).max(500) }).strict().parse(output);
+  const parsed = z.object({ assets: z.array(z.object({ kind: z.enum(["character", "scene", "prop"]), name: z.string().trim().min(1), description: z.string(), prompt: z.string(), aliases: z.array(z.string().trim().min(1)).optional(), derivatives: z.array(z.string().trim().min(1)).optional(), derivativeNotes: z.record(z.string().trim().min(1), z.string().trim().min(1).max(500)).optional(), voiceDescription: z.string().trim().min(1).max(500).optional() }).strict()).max(500) }).strict().parse(output);
   const assets = [...(project.assets ?? [])];
   const key = (name: string) => name.trim().toLocaleLowerCase();
   for (const item of parsed.assets) {
@@ -225,7 +225,8 @@ export function mergeAssets(project: SeriesProject, episodeId: string, output: u
       const derivativeNotes = { ...item.derivativeNotes, ...asset.derivativeNotes };
       const prompt = asset.prompt.trim() ? asset.prompt : item.prompt.trim() || asset.prompt;
       const description = asset.description.trim() ? asset.description : item.description.trim() || asset.description;
-      assets[assets.indexOf(asset)] = { ...asset, prompt, description, ...(aliases.length ? { aliases } : {}), ...(derivatives.length ? { derivatives } : {}), ...(Object.keys(derivativeNotes).length ? { derivativeNotes } : {}), episodeIds: [...new Set([...(asset.episodeIds ?? []), episodeId])] };
+      const voiceDescription = asset.voiceDescription ?? item.voiceDescription;
+      assets[assets.indexOf(asset)] = { ...asset, prompt, description, ...(voiceDescription ? { voiceDescription } : {}), ...(aliases.length ? { aliases } : {}), ...(derivatives.length ? { derivatives } : {}), ...(Object.keys(derivativeNotes).length ? { derivativeNotes } : {}), episodeIds: [...new Set([...(asset.episodeIds ?? []), episodeId])] };
     } else {
       const aliases = [...new Set(item.aliases ?? [])].filter(name => key(name) !== key(item.name));
       const derivatives = [...new Set(item.derivatives ?? [])];
@@ -235,7 +236,7 @@ export function mergeAssets(project: SeriesProject, episodeId: string, output: u
   return projectSchema.parse({ ...project, assets });
 }
 
-export function updateAsset(project: SeriesProject, assetId: string, change: { name?: string; description?: string; prompt?: string; derivativeNotes?: Record<string, string> }): SeriesProject {
+export function updateAsset(project: SeriesProject, assetId: string, change: { name?: string; description?: string; prompt?: string; derivativeNotes?: Record<string, string>; voiceDescription?: string }): SeriesProject {
   const original = project.assets?.find(asset => asset.id === assetId);
   if (!original) throw new Error("资产不存在");
   const name = (change.name ?? original.name).trim();
@@ -243,7 +244,7 @@ export function updateAsset(project: SeriesProject, assetId: string, change: { n
   const contentChanged = (change.description ?? original.description) !== original.description || (change.prompt ?? original.prompt) !== original.prompt;
   const changed = nameChanged || contentChanged;
   const needsShotReview = contentChanged || (nameChanged && !!original.name && !!name);
-  const next = project.assets!.map(asset => asset.id === assetId ? { ...asset, ...change, ...(change.derivativeNotes && !Object.keys(change.derivativeNotes).length ? { derivativeNotes: undefined } : {}), ...(changed ? { history: [...(asset.history ?? []), { name: asset.name, description: asset.description, prompt: asset.prompt, savedAt: new Date().toISOString() }] } : {}) } : asset);
+  const next = project.assets!.map(asset => asset.id === assetId ? { ...asset, ...change, ...(change.derivativeNotes && !Object.keys(change.derivativeNotes).length ? { derivativeNotes: undefined } : {}), ...(change.voiceDescription !== undefined && !change.voiceDescription.trim() ? { voiceDescription: undefined } : {}), ...(changed ? { history: [...(asset.history ?? []), { name: asset.name, description: asset.description, prompt: asset.prompt, savedAt: new Date().toISOString() }] } : {}) } : asset);
   const keys = next.filter(asset => asset.name.trim()).map(asset => `${asset.kind}:${asset.name.trim().toLocaleLowerCase()}`);
   if (new Set(keys).size !== keys.length) throw new Error("相同类别的资产名称不能重复");
   return projectSchema.parse({ ...project, assets: next, episodes: needsShotReview ? project.episodes.map(episode => episode.shots?.some(shot => shot.assetRefs?.some(ref => ref.assetId === assetId)) ? { ...episode, shotsConfirmed: false, shots: episode.shots.map(shot => shot.assetRefs?.some(ref => ref.assetId === assetId) && shot.selectedVideoId ? { ...shot, videoNeedsReview: true } : shot) } : episode) : project.episodes });

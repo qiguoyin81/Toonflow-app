@@ -47,7 +47,7 @@ type Episode = SeriesProject["episodes"][number];
 const projectFields = ["sourceVideoMode", "sourceVideoRole", "sourceVideoCharacterAssetIds", "pendingVideoNodeRemovals", "splitDraft"] as const;
 const episodeFields = ["sourceVideo", "canvasTextNodes", "sceneHistory", "shotHistory", "exportTask", "exports"] as const;
 const sceneFields = ["dialogue", "inferredDialogue", "sourceShot", "reversePrompt", "replacePerson"] as const;
-const assetFields = ["description", "aliases", "derivativeNotes", "derivativeImages", "history", "imageTask", "images"] as const;
+const assetFields = ["description", "voiceDescription", "aliases", "derivativeNotes", "derivativeImages", "history", "imageTask", "images"] as const;
 const boardFields = ["assetRefs", "videoPromptRefs", "promptSyncPending", "videoTask", "videos", "videoNeedsReview", "reviewIssues", "videoPromptBasis", "storyboardImages"] as const;
 
 export function isOriginalSeries(value: unknown): value is Row {
