@@ -179,7 +179,7 @@
                 <el-button size="small" title="编辑视频提示词" :disabled="busy" @click="openPromptDrawer(shot.id)"><IconEdit :size="15" /> 提示词</el-button>
                 <el-button size="small" title="从画布视频节点提取提示词" :loading="pullingBoardPrompts" :disabled="busy || !shot.canvas" @click="pullCanvasPrompts(shot.id)"><IconDownload :size="15" /> 提取</el-button>
                 <el-button size="small" :title="skipBoardOptimization ? skipOptimizationTitle : 'AI 优化提示词'" :loading="optimizingBoardId === shot.id" :disabled="busy || !optimizationModel || skipBoardOptimization || (legacySourceProduction && !canOptimizeSourceBoard(shot.id))" :aria-label="`优化第 ${index + 1} 板提示词`" @click="optimizeVideoPrompts(shot.id)"><IconWand :size="15" /> 优化</el-button>
-                <el-button v-if="boardViews.get(shot.id)?.shots.length" size="small" :type="boardViews.get(shot.id)?.storyboard === 'outdated' ? 'warning' : undefined" :aria-label="`第 ${index + 1} 板分镜图`" @click="openStoryboardImages(shot.id)">{{ { none: "分镜图", ready: "查看分镜图", outdated: "查看分镜图 · 未更新" }[boardViews.get(shot.id)!.storyboard] }}</el-button>
+                <el-button v-if="boardViews.get(shot.id)?.shots.length" size="small" :type="boardViews.get(shot.id)?.storyboard === 'outdated' ? 'warning' : undefined" :aria-label="`第 ${index + 1} 板分镜表`" @click="openStoryboardImages(shot.id)">{{ { none: "分镜表", ready: "查看分镜表", outdated: "查看分镜表 · 未更新" }[boardViews.get(shot.id)!.storyboard] }}</el-button>
                 <div class="videoShotStatus">
                   <span class="videoStatus" :class="status.tone">{{ status.label }}</span>
                   <small v-if="status.error" class="videoShotFailure" :title="status.error">{{ status.error }}</small>
@@ -441,33 +441,20 @@
       </div>
       <template #footer><el-button @click="autoDialog = false">取消</el-button><el-button type="primary" @click="startAutoProduction">开始自动做剧</el-button></template>
     </el-dialog>
-    <el-dialog v-model="storyboardImagesVisible" :title="`分镜图 · 板 ${storyboardImagesBoard}`" width="min(1100px, 95vw)" :closeOnClickModal="false">
-        <div v-if="storyboardImagesView" class="storyboardImages">
-          <p class="storyboardImagesNotice">线稿示意，仅用于查看构图与节奏，不代表成片效果。</p>
-          <p v-if="storyboardImagesView.storyboard === 'outdated'" class="boardHints">分镜已修改，标「未更新」的格子可能与当前分镜不符。</p>
-          <div class="storyboardImagesPanels">
-            <div v-for="(item, panelIndex) in storyboardImagesView.shots" :key="item.label" class="storyboardImagesPanel" :style="{ flex: item.seconds }">
-              <div class="storyboardImagesFrame">
-                <button v-if="item.image" type="button" class="storyboardImagesZoom" :aria-label="`放大${item.label}分镜图`" @click="storyboardZoom = { path: item.image.path, mimeType: item.image.mimeType, label: `板 ${storyboardImagesBoard} · ${item.label}` }">
-                  <assetImage class="storyboardImagesPicture" :directory="workspace.project!.directory" :path="item.image.path" :mimeType="item.image.mimeType" :label="item.label" />
-                </button>
-                <span v-else>{{ storyboardImagesGenerating === item.label ? "生成中…" : "未生成" }}</span>
-              </div>
-              <div class="boardShotHeader"><strong>{{ item.label }}</strong><span>{{ item.seconds }}s</span></div>
-              <div v-if="item.size || item.moves.length" class="boardShotTags"><span v-if="item.size" class="shotSize">{{ item.size }}</span><span v-for="move in item.moves" :key="move" class="shotMove">{{ move }}</span></div>
-              <p>{{ item.summary }}</p>
-              <p v-for="line in item.lines" :key="line" class="boardShotLine">{{ line }}</p>
-              <div class="storyboardImagesPanelActions">
-                <small v-if="item.outdated" class="videoShotFailure">未更新</small>
-                <el-button v-if="item.image" size="small" text :loading="storyboardImagesGenerating === item.label" :disabled="busy" @click="generateStoryboardImages([panelIndex])">重画这一格</el-button>
-              </div>
-            </div>
-          </div>
+    <el-dialog v-model="storyboardImagesVisible" :title="`分镜表 · 板 ${storyboardImagesBoard}`" width="min(1100px, 95vw)" :closeOnClickModal="false">
+      <div v-if="storyboardImagesView" class="storyboardImages">
+        <p class="storyboardImagesNotice">线稿示意，仅用于查看构图与节奏，不代表成片效果；图中文字由模型绘制，可能有错字，以分镜稿为准。</p>
+        <p v-if="storyboardImagesView.storyboard === 'outdated'" class="boardHints">分镜已修改，这张分镜表可能与当前分镜不符，需要时重新生成。</p>
+        <div class="storyboardImagesFrame">
+          <button v-if="storyboardImagesView.sheet" type="button" class="storyboardImagesZoom" aria-label="放大分镜表" @click="storyboardZoom = { path: storyboardImagesView.sheet.path, mimeType: storyboardImagesView.sheet.mimeType, label: `分镜表 · 板 ${storyboardImagesBoard}` }">
+            <assetImage class="storyboardImagesPicture" :directory="workspace.project!.directory" :path="storyboardImagesView.sheet.path" :mimeType="storyboardImagesView.sheet.mimeType" label="分镜表" />
+          </button>
+          <span v-else>{{ storyboardImagesGenerating ? "生成中…" : `尚未生成，本板共 ${storyboardImagesView.shots.length} 个镜头` }}</span>
         </div>
+      </div>
       <template v-if="storyboardImagesView" #footer>
-          <el-button @click="storyboardImagesVisible = false">关闭</el-button>
-          <el-button v-if="storyboardImagesView.storyboard !== 'none' && storyboardImagesView.shots.some(item => !item.image)" :disabled="busy || !imageModel" @click="generateStoryboardImages(storyboardImagesView.shots.flatMap((item, panelIndex) => item.image ? [] : [panelIndex]))">生成缺少的格</el-button>
-          <el-button type="primary" :loading="!!storyboardImagesGenerating" :disabled="busy || !imageModel" :title="imageModel ? undefined : '请先在资产设定中选择生图模型'" @click="generateStoryboardImages(storyboardImagesView.shots.map((_, panelIndex) => panelIndex))">{{ storyboardImagesView.storyboard === "none" ? "生成分镜图" : "重新生成全部" }}</el-button>
+        <el-button @click="storyboardImagesVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="storyboardImagesGenerating" :disabled="busy || !imageModel" :title="imageModel ? undefined : '请先在资产设定中选择生图模型'" @click="generateStoryboardSheet">{{ storyboardImagesView.sheet ? "重新生成" : "生成分镜表" }}</el-button>
       </template>
     </el-dialog>
     <el-dialog v-model="rewriteVisible" :title="`AI 重写本板 · 板 ${rewriteBoard}`" width="min(960px, 95vw)" :closeOnClickModal="false" @closed="cancelBoardRewrite">
@@ -533,7 +520,7 @@
 <script setup lang="ts">
 import { stylePrompt, assetPrompt, normalizeAssets, parseStyleRecommendations, styleRecommendPrompt } from "./stylePrompts";
 import { boardPromptForCanvasSync, promptBasis, promptOutdated, referenceImage, shotReferencePrompt, shotReferences, shotVoiceAssets, validateBoardReferences } from "./shotReferences";
-import { boardRewriteInstructions, boardRewriteRequest, storyboardPanelPrompt, boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
+import { boardRewriteInstructions, boardRewriteRequest, storyboardSheetPrompt, boardAssetContext, boardContinuityContext, boardPerformanceContext, boardOptimizationConstraints, normalizeOriginalBoards, originalStoryboardInput, originalStoryboardInstructions, storyboardInstructions, storyboardInput } from "./storyboardPrompt";
 import { boardShotOutline, readStoryboardJson, readStoryboardReview, reviewFailureMessage, storyboardDurations, storyboardReviewInstructions, validateBoardDuration, validateBoardPrompt } from "./storyboardValidation";
 import { parseSceneOutput, readModelJsonList, scenePrompt } from "./scenePrompt";
 import { optimizeScriptText } from "./scriptOptimization";
@@ -1020,24 +1007,20 @@ const boardViews = computed(() => new Map(legacySourceProduction.value ? [] : vi
   }).sort((a, b) => order[a.kind] - order[b.kind]);
   const outline = boardShotOutline(shot.description, shot.dialogue);
   let start = 0;
-  // 分镜图按镜号保存；生成时记录该镜内容与出场资产，之后有变化即标记未更新。
-  const castKeys = cast.map(item => item.key).join(",");
-  const shots = outline.shots.map(item => {
-    const basis = JSON.stringify([item.label, item.seconds, item.summary, item.size ?? "", item.moves, item.detail, castKeys]);
-    const image = shot.storyboardImages?.find(entry => entry.label === item.label);
-    const result = { ...item, start, basis, image, outdated: !!image && image.basis !== basis };
-    start += item.seconds;
-    return result;
-  });
-  const storyboard = !shots.some(item => item.image) ? "none" as const : shots.some(item => item.outdated) ? "outdated" as const : "ready" as const;
+  const shots = outline.shots.map(item => { const result = { ...item, start }; start += item.seconds; return result; });
+  // 分镜表一板一张；生成时记录板标题、时长、各镜内容与出场资产，之后有变化即标记未更新。
+  const sheetBasis = JSON.stringify([shot.boardTitle ?? shot.scene, shot.duration, shots.map(item => [item.label, item.seconds, item.summary, item.size ?? "", item.moves, item.detail, item.lines]), cast.map(item => item.key)]);
+  const sheet = shot.storyboardImages?.find(entry => entry.label === storyboardSheetLabel);
+  const storyboard = !sheet ? "none" as const : sheet.basis !== sheetBasis ? "outdated" as const : "ready" as const;
   const hints = [
     ...shots.filter(item => item.seconds > 5).map(item => `${item.label} ${item.seconds} 秒未切镜（长镜头有表达需要时可忽略）`),
     ...cast.filter(item => item.blocked).map(item => `「${item.name}」${item.note}，提交时会被拦截`),
     ...cast.filter(item => !item.blocked && !item.image).map(item => `「${item.name}」未采用图片，将只按文字设定生成`),
   ];
-  return [shot.id, { cast, shots, storyboard, unplaced: outline.shots.length ? outline.unplaced : [], hints }] as const;
+  return [shot.id, { cast, shots, sheet, sheetBasis, storyboard, unplaced: outline.shots.length ? outline.unplaced : [], hints }] as const;
 })));
-const storyboardImagesVisible = ref(false), storyboardImagesShotId = ref(""), storyboardImagesGenerating = ref("");
+const storyboardSheetLabel = "分镜表";
+const storyboardImagesVisible = ref(false), storyboardImagesShotId = ref(""), storyboardImagesGenerating = ref(false);
 const storyboardZoom = ref<{ path: string; mimeType: string; label: string }>();
 const storyboardImagesView = computed(() => boardViews.value.get(storyboardImagesShotId.value));
 const storyboardImagesBoard = computed(() => (selectedEpisode.value?.shots ?? []).findIndex(shot => shot.id === storyboardImagesShotId.value) + 1);
@@ -1045,43 +1028,42 @@ function openStoryboardImages(shotId: string) {
   storyboardImagesShotId.value = shotId;
   storyboardImagesVisible.value = true;
 }
-// 每镜一张线稿，逐格生成并在每格完成后立即保存，中途失败不影响已完成的格。
-// ACT: 不像资产图那样落盘待核查任务；生成中关闭页面会丢失这一格的结果（可能已计费），需要时改为持久化任务并支持恢复。
-async function generateStoryboardImages(indexes: number[]) {
+// 一板生成一张分镜表，横版宫格；完成后立即保存，重画时沿用原有画布节点。
+// ACT: 不像资产图那样落盘待核查任务；生成中关闭页面会丢失结果（可能已计费），需要时改为持久化任务并支持恢复。
+async function generateStoryboardSheet() {
   const directory = workspace.project?.directory, episode = selectedEpisode.value, choice = imageModel.value, shotId = storyboardImagesShotId.value;
-  const view = boardViews.value.get(shotId);
-  if (!directory || !episode || !view || !indexes.length || busy.value) return;
+  const view = boardViews.value.get(shotId), shot = episode?.shots?.find(item => item.id === shotId);
+  if (!directory || !episode || !view || !shot || !view.shots.length || busy.value) return;
   if (!choice) { ElMessage.error("请先在资产设定中选择生图模型"); return; }
   if (shotEditsDirty()) { ElMessage.error("请先保存当前分镜修改"); return; }
-  const targets = indexes.map(index => view.shots[index]!).filter(Boolean);
   const references = view.cast.flatMap(item => item.image ? [{ path: item.image.path, mimeType: item.image.mimeType }] : []);
-  const ratio = choice.imageRatios?.includes(videoSettings.value.ratio) ? videoSettings.value.ratio : imageSettings.value.ratio;
-  const base = { directory, ...getNodeModelIdentity(choice), outputDirectory: seriesAssetDirectory + "/storyboards", ...(references.length ? { images: references } : {}),
+  const ratio = ["16:9", "3:2", "4:3", "2:1"].find(value => choice.imageRatios?.includes(value)) ?? imageSettings.value.ratio;
+  const board = storyboardImagesBoard.value, basis = view.sheetBasis;
+  const prompt = storyboardSheetPrompt({ title: `第 ${episode.number} 集 · 板 ${board} · ${shot.boardTitle ?? shot.scene}`, duration: shot.duration }, view.shots, view.cast);
+  const request = { directory, ...getNodeModelIdentity(choice), prompt, outputDirectory: seriesAssetDirectory + "/storyboards", ...(references.length ? { images: references } : {}),
     size: imageSettings.value.size, ratio, other: { ...imageSettings.value.other } };
-  busy.value = true; progress.value = "正在查询分镜图费用…";
+  busy.value = true; progress.value = "正在查询分镜表费用…";
   try {
-    const estimate = choice.supportsPrice ? await ai.getMediaPrice({ ...base, prompt: storyboardPanelPrompt(targets[0]!, view.cast), mediaType: "image" }).catch(() => null) : null;
-    const approved = await ElMessageBox.confirm(`板 ${storyboardImagesBoard.value} · ${targets.length} 张线稿\n模型：${choice.label}\n预计费用：${estimate?.price ? `单张 ${estimate.price}，共 ${targets.length} 张` : "未知，以供应商实际结算为准"}\n${references.length ? "使用本板已采用的资产图片作为参考。" : "本板没有可用的资产图片，只按文字生成。"}`, "确认生成分镜图", {
+    const estimate = choice.supportsPrice ? await ai.getMediaPrice({ ...request, mediaType: "image" }).catch(() => null) : null;
+    const approved = await ElMessageBox.confirm(`板 ${board} · ${view.shots.length} 格分镜表\n模型：${choice.label}\n预计费用：${estimate?.price ?? "未知，以供应商实际结算为准"}\n${references.length ? "使用本板已采用的资产图片作为参考。" : "本板没有可用的资产图片，只按文字生成。"}`, "确认生成分镜表", {
       type: "warning", confirmButtonText: "生成", cancelButtonText: "取消",
     }).then(() => true, () => false);
     if (!approved) return;
-    for (const [index, target] of targets.entries()) {
-      progress.value = `正在生成分镜图 ${index + 1} / ${targets.length}…`;
-      storyboardImagesGenerating.value = target.label;
-      const files = await ai.generateImage({ ...base, prompt: storyboardPanelPrompt(target, view.cast) }, undefined, { taskId: crypto.randomUUID() });
-      const file = files.find(item => item.mediaType === "image");
-      if (!file) throw new Error(`${target.label}没有返回有效图片`);
-      if (!project.value || workspace.project?.directory !== directory || selectedId.value !== episode.id) throw new Error("工作区或分集已切换，已完成的格已保存");
-      const latest = project.value.episodes.find(item => item.id === episode.id)?.shots?.find(item => item.id === shotId);
-      if (!latest) throw new Error("分镜已不存在");
-      const previous = latest.storyboardImages?.find(item => item.label === target.label);
-      const binding = previous?.nodeId ? { canvasId: previous.canvasId, nodeId: previous.nodeId, syncedPath: previous.syncedPath } : {};
-      const images = [...(latest.storyboardImages ?? []).filter(item => item.label !== target.label), { label: target.label, path: file.path, mimeType: file.mimeType, basis: target.basis, ...binding }];
-      await persist(setShotStoryboardImages(project.value, episode.id, shotId, images), directory);
-      refreshShots(episode.id);
-    }
-  } catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : "分镜图生成失败"); }
-  finally { busy.value = false; progress.value = ""; storyboardImagesGenerating.value = ""; }
+    progress.value = "正在生成分镜表…";
+    storyboardImagesGenerating.value = true;
+    const files = await ai.generateImage(request, undefined, { taskId: crypto.randomUUID() });
+    const file = files.find(item => item.mediaType === "image");
+    if (!file) throw new Error("分镜表没有返回有效图片");
+    if (!project.value || workspace.project?.directory !== directory || selectedId.value !== episode.id) throw new Error("工作区或分集已切换，分镜表未保存");
+    const latest = project.value.episodes.find(item => item.id === episode.id)?.shots?.find(item => item.id === shotId);
+    if (!latest) throw new Error("分镜已不存在");
+    const previous = latest.storyboardImages?.find(item => item.label === storyboardSheetLabel);
+    const binding = previous?.nodeId ? { canvasId: previous.canvasId, nodeId: previous.nodeId, syncedPath: previous.syncedPath } : {};
+    const images = [...(latest.storyboardImages ?? []).filter(item => item.label !== storyboardSheetLabel), { label: storyboardSheetLabel, path: file.path, mimeType: file.mimeType, basis, ...binding }];
+    await persist(setShotStoryboardImages(project.value, episode.id, shotId, images), directory);
+    refreshShots(episode.id);
+  } catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : "分镜表生成失败"); }
+  finally { busy.value = false; progress.value = ""; storyboardImagesGenerating.value = false; }
 }
 const videoCards = computed(() => videoPageShots.value.map(shot => {
   const source = sourceVideoBoardMap.value.get(shot.id);
@@ -3631,15 +3613,15 @@ function assetSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
   });
 }
 function storyboardSyncPending(episode: NonNullable<typeof selectedEpisode.value>) {
-  return (episode.shots ?? []).some(shot => shot.canvas && shot.storyboardImages?.some(image => !image.nodeId || image.syncedPath !== image.path));
+  return (episode.shots ?? []).some(shot => shot.canvas && shot.storyboardImages?.some(image => image.label === storyboardSheetLabel && (!image.nodeId || image.syncedPath !== image.path)));
 }
 // 分镜图节点摆在本板视频节点右侧，只供对照，不连线：连到视频节点的图片会作为参考图提交给视频模型。
 async function syncStoryboardImageNodes(directory: string, episodeId: string, canvas: CanvasContext) {
   const episode = project.value?.episodes.find(item => item.id === episodeId);
   for (const [shotIndex, original] of (episode?.shots ?? []).entries()) {
     if (original.canvas?.canvasId !== canvas.id || !original.storyboardImages?.length) continue;
-    const order = boardShotOutline(original.description).shots.map(item => item.label);
-    const entries = [...original.storyboardImages].sort((a, b) => (order.indexOf(a.label) + 1 || 99) - (order.indexOf(b.label) + 1 || 99));
+    // 早期按镜头生成的单格图保留在数据里，不再同步。
+    const entries = original.storyboardImages.filter(entry => entry.label === storyboardSheetLabel);
     for (const [panelIndex, entry] of entries.entries()) {
       if (workspace.project?.directory !== directory || project.value?.episodes.find(item => item.id === episodeId)?.canvasPath !== canvas.id) throw new Error("分集画布或工作区已切换，请重新同步");
       if (entry.nodeId && entry.canvasId !== canvas.id) continue;
@@ -5058,14 +5040,10 @@ async function addScript() {
 .boardHints { color: var(--el-color-warning); }
 .storyboardImages { display: grid; gap: 10px; }
 .storyboardImagesNotice { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
-.storyboardImagesPanels { display: flex; gap: 8px; overflow-x: auto; }
-.storyboardImagesPanel { min-width: 150px; font-size: 12px; }
-.storyboardImagesPanel p { margin: 4px 0 0; line-height: 1.5; }
-.storyboardImagesFrame { display: flex; align-items: center; justify-content: center; height: 260px; margin-bottom: 6px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; background: var(--el-fill-color-lighter); color: var(--el-text-color-placeholder); }
+.storyboardImagesFrame { display: flex; align-items: center; justify-content: center; min-height: 260px; margin-bottom: 6px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; background: var(--el-fill-color-lighter); color: var(--el-text-color-placeholder); }
 .storyboardImagesZoom { height: 100%; padding: 4px; border: 0; background: transparent; cursor: zoom-in; }
 .storyboardImagesPicture { margin: 0; height: 100%; }
-.storyboardImagesPicture :deep(img) { max-width: 100%; max-height: 250px; }
-.storyboardImagesPanelActions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.storyboardImagesPicture :deep(img) { max-width: 100%; max-height: 70vh; }
 .storyboardZoomPicture { display: flex; max-width: none; margin: 0; }
 .rewriteBoard { display: grid; gap: 10px; }
 .rewriteBoard label { display: grid; gap: 6px; }

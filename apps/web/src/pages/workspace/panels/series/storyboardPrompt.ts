@@ -102,14 +102,25 @@ export function originalStoryboardInput(scenes: SeriesScene[], assets: SeriesAss
   ].filter(Boolean).join("\n\n");
 }
 
-// 分镜图每镜一张竖幅线稿，提示词由代码按镜头解析结果拼出，不再调用语言模型。
-export function storyboardPanelPrompt(panel: { summary: string; detail: string; size?: string; moves: string[] }, cast: { name: string; kind: string }[]) {
+// 分镜表：一块板一张图，按镜头分格；提示词由代码按镜头解析结果拼出，不再调用语言模型。
+// 图中文字由生图模型绘制，可能有错字，界面上的分镜稿为准。
+export function storyboardSheetPrompt(board: { title: string; duration: number }, panels: { summary: string; detail: string; size?: string; moves: string[]; seconds: number; lines: string[] }[], cast: { name: string; kind: string }[]) {
   const names = (kind: string) => cast.filter(item => item.kind === kind).map(item => item.name).join("、");
+  const layout = panels.length <= 3 ? `一行 ${panels.length} 格` : panels.length === 4 ? "两行两列共 4 格" : `上行 3 格、下行 ${panels.length - 3} 格`;
+  const cells = panels.map((panel, index) => {
+    const number = String(index + 1).padStart(2, "0");
+    const caption = panel.lines.length ? panel.lines.join(" ") : `无对白，${panel.summary}`;
+    return [`第 ${number} 格：`,
+      `  表头文字：「${number} ${panel.size ?? "镜头"} | 约${panel.seconds}秒」`,
+      `  画面：${panel.size ? `${panel.size}，` : ""}${panel.summary}。${panel.detail.replace(/\s+/g, " ").slice(0, 240)}`,
+      `  格下说明文字：「${caption}」`,
+      panel.moves.length ? `  蓝色手写批注：「${panel.moves.join("、")}」${panel.moves.some(move => move !== "固定") ? "，可配箭头示意镜头运动" : ""}` : ""].filter(Boolean).join("\n");
+  });
   return [
-    "黑白铅笔线稿分镜图，单格画面。只用简洁线条勾出人物、空间和道具的轮廓与明暗大关系，不上色、不做写实渲染；画面中不出现文字、边框、对白气泡或水印。",
-    `景别：${panel.size ?? "按画面内容确定"}。${panel.moves.length ? `运镜：${panel.moves.join("、")}，用构图或运动箭头示意。` : ""}`,
-    `画面：${panel.summary}。`,
-    panel.detail && `本镜说明：${panel.detail.replace(/\s+/g, " ").slice(0, 600)}`,
+    `横版分镜表，整张图标题文字：「${board.title} · 分镜表」。共 ${panels.length} 格，${layout}，每格带细黑框；每格上方是表头栏，中间是画面，下方是说明栏。`,
+    "画面用黑白铅笔线稿，线条清晰，只做简单明暗，不上色；导演批注用蓝色手写字和箭头写在画面空白处。图中所有文字只用下面给出的内容并逐字书写，不增加其他文字、水印或对白气泡。",
+    ...cells,
+    `底部一行文字：「预计约${board.duration}秒 | 动作与对白同步 | 按信息变化切镜」`,
     [names("character") && `人物：${names("character")}`, names("scene") && `场景：${names("scene")}`, names("prop") && `道具：${names("prop")}`].filter(Boolean).join("；"),
     cast.length ? "参考图只用于保持人物外形、发型、服装轮廓与场景布局一致，全部转为线稿表现，不照搬参考图的色彩与质感。" : "",
   ].filter(Boolean).join("\n");
