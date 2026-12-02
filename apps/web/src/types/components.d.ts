@@ -102,6 +102,7 @@ declare module 'vue' {
     IconSitemap: typeof import('@tabler/icons-vue')['IconSitemap']
     IconTextSize: typeof import('@tabler/icons-vue')['IconTextSize']
     IconX: typeof import('@tabler/icons-vue')['IconX']
+    ImageModel: typeof import('./../components/settings/panels/imageModel/index.vue')['default']
     KeyInput: typeof import('./../components/settings/panels/general/keyInput.vue')['default']
     LanguageModel: typeof import('./../components/settings/panels/languageModel/index.vue')['default']
     LanguageSelect: typeof import('./../components/languageSelect.vue')['default']
